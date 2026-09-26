@@ -6132,6 +6132,7 @@ async function exportScheduleExcel() {
     dates.push(slot.date);
     slot.groups.forEach(group => group.forEach(p => { if (p.email) playerMap[p.email] = p.name; }));
     if (slot.sitOut && slot.sitOut.email) playerMap[slot.sitOut.email] = slot.sitOut.name;
+    if (slot.sitOut2 && slot.sitOut2.email) playerMap[slot.sitOut2.email] = slot.sitOut2.name;
   });
 
   // Build cell lookup: cellData[email][date] = "A", "A [C]", or "Avail"
@@ -6150,6 +6151,10 @@ async function exportScheduleExcel() {
     if (slot.sitOut && slot.sitOut.email) {
       if (!cellData[slot.sitOut.email]) cellData[slot.sitOut.email] = {};
       cellData[slot.sitOut.email][slot.date] = 'Avail';
+    }
+    if (slot.sitOut2 && slot.sitOut2.email) {
+      if (!cellData[slot.sitOut2.email]) cellData[slot.sitOut2.email] = {};
+      cellData[slot.sitOut2.email][slot.date] = 'Avail';
     }
   });
 
@@ -6251,6 +6256,10 @@ async function exportAdminPreview() {
     if (slot.sitOut && slot.sitOut.email) {
       if (!cellData[slot.sitOut.email]) cellData[slot.sitOut.email] = {};
       cellData[slot.sitOut.email][slot.date] = 'Avail';
+    }
+    if (slot.sitOut2 && slot.sitOut2.email) {
+      if (!cellData[slot.sitOut2.email]) cellData[slot.sitOut2.email] = {};
+      cellData[slot.sitOut2.email][slot.date] = 'Avail';
     }
   });
 
