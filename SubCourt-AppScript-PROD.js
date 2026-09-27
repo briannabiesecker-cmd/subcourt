@@ -2309,7 +2309,8 @@ function getPlayers() {
       name:    r[col.name]  || '',
       email:   (r[col.email] || '').toLowerCase(),
       phone:   col.phone >= 0 ? (r[col.phone] || '') : '',
-      isAdmin: r[col.isAdmin] === true || String(r[col.isAdmin] || '').toUpperCase() === 'TRUE'
+      isAdmin: r[col.isAdmin] === true || String(r[col.isAdmin] || '').toUpperCase() === 'TRUE',
+      subOnly: r[col.subOnlyCol] === true || String(r[col.subOnlyCol] || '').toUpperCase() === 'YES'
     }))
     .filter(p => p.name || p.email);
 }

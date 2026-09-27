@@ -2518,7 +2518,15 @@ function selectTypeaheadPlayer(prefix, name, email) {
     let stored = null;
     try { stored = JSON.parse(localStorage.getItem('rally_user_identity')); } catch(e) {}
     const alreadyThisPlayer = stored && stored.email && stored.email.toLowerCase() === email.toLowerCase();
-    const bypassVerification = stored && (stored.email || '').toLowerCase() === IDENTITY_VERIFY_BYPASS_EMAIL;
+    const currentIsBypassPlayer = stored && (stored.email || '').toLowerCase() === IDENTITY_VERIFY_BYPASS_EMAIL;
+    // Also skip verification when switching TO a player flagged Sub Only — they're
+    // not a regular roster player with something at stake in being impersonated
+    // (can't be scheduled, doesn't submit availability), so the code requirement
+    // is just friction for whoever's filling in as a sub.
+    const newPlayerIsSubOnly = fullPlayerList.some(p =>
+      (p.email || '').toLowerCase() === email.toLowerCase() && p.subOnly
+    );
+    const bypassVerification = currentIsBypassPlayer || newPlayerIsSubOnly;
     if (!alreadyThisPlayer && !bypassVerification) {
       clearTimeout(taBlurTimers[prefix]);
       document.getElementById(prefix + '-dropdown').style.display = 'none';
