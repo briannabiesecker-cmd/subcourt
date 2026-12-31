@@ -160,6 +160,11 @@
   .confirm-modal-ok { background: var(--danger); color: white; }
   .confirm-modal-cancel { background: var(--chalk); color: var(--ink); }
 
+  /* Choice modal — equally weighted buttons on one row, so none reads as the default */
+  #choice-modal { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.55); z-index:10000; align-items:center; justify-content:center; padding:16px; }
+  .choice-modal-btns { display:flex; flex-wrap:nowrap; gap:8px; }
+  .choice-modal-btns button { flex:1 1 0; min-width:0; min-height:52px; padding:10px 4px; font-size:15px; font-weight:600; border-radius:12px; border:1.5px solid var(--court); background:white; color:var(--court); cursor:pointer; }
+
   /* ── Schedule match summary cards ── */
   .match-summary-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-bottom: 1.5rem; }
   .match-summary-card { background: var(--clay-bg); border-radius: var(--radius-lg); padding: 1rem 1.25rem; border-left: 4px solid var(--clay); }
@@ -2721,16 +2726,12 @@ function renderVolFromEmailStep(step, data) {
         '<button class="btn btn-secondary" onclick="closeVolFromEmailModal()" style="font-size:15px;padding:10px 20px;">Cancel</button>' +
         '<button class="btn btn-primary" onclick="submitVolFromEmailMatchTime()" style="font-size:15px;padding:10px 24px;">Continue</button>' +
       '</div>';
-  } else if (step === 'needsPlayTwiceChoice') {
+  } else if (step === 'processing') {
     body.innerHTML =
-      '<div style="font-size:20px;font-weight:700;color:var(--ink);margin-bottom:10px;">Play twice, or change your own match time?</div>' +
-      '<div style="font-size:15px;color:var(--ink-mid);line-height:1.6;margin-bottom:20px;">You are scheduled to play at <strong>' +
-        data.ownMatchTimeLabel + '</strong> on ' + data.dateStr + '.</div>' +
       '<div id="vfe-alert" class="hidden" style="margin-bottom:12px;"></div>' +
-      '<div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;">' +
-        '<button class="btn btn-secondary" onclick="closeVolFromEmailModal()" style="font-size:15px;padding:10px 20px;">Cancel</button>' +
-        '<button class="btn btn-secondary" onclick="submitVolFromEmail(\'changeTimes\')" style="font-size:15px;padding:10px 20px;">Change Times</button>' +
-        '<button class="btn btn-primary" onclick="submitVolFromEmail(\'playTwice\')" style="font-size:15px;padding:10px 24px;">Play Twice</button>' +
+      '<div style="font-size:15px;color:var(--ink-mid);margin-bottom:20px;">Submitting…</div>' +
+      '<div style="display:flex;justify-content:flex-end;">' +
+        '<button class="btn btn-secondary" onclick="closeVolFromEmailModal()" style="font-size:15px;padding:10px 20px;">Close</button>' +
       '</div>';
   } else if (step === 'success') {
     const statusLine = data.alreadyFilled
@@ -2756,14 +2757,23 @@ function renderVolFromEmailStep(step, data) {
 function handleVolFromEmailResult(result) {
   if (!result.success) {
     if (result.needsMatchTime) { renderVolFromEmailStep('needsMatchTime', { dateStr: result.dateStr }); return; }
-    if (result.needsPlayTwiceChoice) {
-      renderVolFromEmailStep('needsPlayTwiceChoice', { dateStr: result.dateStr, ownMatchTimeLabel: result.ownMatchTimeLabel });
-      return;
-    }
+    if (result.needsPlayTwiceChoice) { confirmVolFromEmailPlayTwice(result); return; }
     showAlert('vfe-alert', 'error', result.error || 'An error occurred.');
     return;
   }
   renderVolFromEmailStep('success', result);
+}
+
+// Same Play Twice / Change Times questions as the calendar. Cancel or No closes
+// the dialog and returns to the Volunteer to Sub screen with nothing created.
+async function confirmVolFromEmailPlayTwice(result) {
+  const modal = document.getElementById('vol-fromemail-modal');
+  modal.style.display = 'none';
+  const choice = await askPlayTwiceOrChangeTimes(result.dateStr, result.ownMatchTimeLabel, result.volunteerTimeLabels);
+  if (!choice) { closeVolFromEmailModal(); return; }
+  modal.style.display = 'flex';
+  renderVolFromEmailStep('processing');
+  submitVolFromEmail(choice);
 }
 
 async function submitVolFromEmail(playTwiceChoice) {
@@ -3975,13 +3985,28 @@ async function submitVolunteer() {
     // match time itself is still unknown, this is also where that gets asked (with
     // a TBD option) — choosing TBD means leave this date's volunteer record
     // completely untouched (no create, no update, no delete) rather than guessing.
+    // Every question is asked before anything is written, so Cancel / No leaves
+    // no records behind.
     const tbdSkippedDates = new Set();
+    const ownTimeOnly = [];
+    const ownSubRequests = [];
     for (const [date, times] of entries) {
       if (!nearScheduledDates.has(date)) continue;
+      // A saved record the player didn't touch isn't being entered again.
+      const saved = myVolunteerMap[date];
+      if (saved && [...saved.times].sort().join() === [...times].sort().join()) continue;
       const resolved = await _resolveScheduledConflict(date, times, email, name);
-      if (resolved === null) tbdSkippedDates.add(date);
-      else volSelections[date] = resolved;
+      if (resolved.action === 'cancel') {
+        setBtns('Submit availability', false, false);
+        showAlert('vol-alert', 'info', 'Nothing was submitted.');
+        return;
+      }
+      if (resolved.action === 'tbd') { tbdSkippedDates.add(date); continue; }
+      volSelections[date] = resolved.times;
+      if (resolved.action === 'ownTimeOnly') ownTimeOnly.push({ date, matchTime: resolved.matchTime });
+      if (resolved.action === 'changeTimes') ownSubRequests.push({ date, matchTime: resolved.matchTime, group: resolved.group });
     }
+    for (const r of ownSubRequests) await _requestSubForOwnMatch(r, email, name);
     const finalEntries = entries
       .filter(([date]) => !tbdSkippedDates.has(date))
       .map(([date]) => [date, volSelections[date]])
@@ -4023,12 +4048,16 @@ async function submitVolunteer() {
     // fast (e.g. served from cache). The TBD case is real instructional info the
     // player needs to actually see, so it goes in a modal they must dismiss
     // instead — that's unaffected by whatever vol-alert does in the background.
+    const notices = ownTimeOnly.map(({ date, matchTime }) =>
+      `You are already scheduled to play at ${TIME_LABELS[matchTime] || matchTime} on ${formatDate(date)}, so you can't volunteer for that time.`
+    );
     if (tbdSkippedDates.size) {
       const label = [...tbdSkippedDates].map(d => formatDate(d)).join(', ');
-      showWarningModal(
+      notices.push(
         `Your match time for ${label} hasn't been set yet. Wait until Chelsea sets it, then come back and submit your availability for that day.`
       );
     }
+    if (notices.length) showWarningModal(notices.join(' '));
     if (savedCount || toDelete.length) {
       const msg = toDelete.length && !finalEntries.length
         ? `${toDelete.length} date(s) removed.`
@@ -4786,24 +4815,74 @@ function askVolMatchTimeModal(dateLabel) {
   });
 }
 
+// Shows a message with a row of equally weighted buttons and resolves with the
+// clicked one's value. There is deliberately no default: nothing is focused and
+// clicking the backdrop does nothing, so the player has to pick a button.
+function askChoiceModal(msg, choices) {
+  return new Promise(resolve => {
+    const modal = document.getElementById('choice-modal');
+    document.getElementById('choice-modal-msg').textContent = msg;
+    const row = document.getElementById('choice-modal-btns');
+    row.innerHTML = '';
+    choices.forEach(([value, label]) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.onclick = e => {
+        if (e.detail > 1) return; // second half of a double-click must not answer the next question
+        modal.style.display = 'none';
+        resolve(value);
+      };
+      row.appendChild(btn);
+    });
+    modal.style.display = 'flex';
+    // Drop focus from whatever opened this, so Enter/Space can't act on it.
+    if (document.activeElement) document.activeElement.blur();
+  });
+}
+
+// "9:30 AM" · "9:30 AM and 11:00 AM" · "8:00 AM, 9:30 AM and 11:00 AM"
+function joinTimeLabels(labels) {
+  if (labels.length < 2) return labels[0] || '';
+  return labels.slice(0, -1).join(', ') + ' and ' + labels[labels.length - 1];
+}
+
+// Asks a player who is already scheduled that day how to handle it, then has them
+// confirm. Returns 'playTwice' or 'changeTimes', or null for Cancel / No — on
+// null the caller must not create any volunteer or sub request record.
+async function askPlayTwiceOrChangeTimes(dateLabel, ownLabel, volLabels) {
+  const choice = await askChoiceModal(
+    `You are scheduled to play at ${ownLabel} on ${dateLabel}. Do you want to play twice or change times?`,
+    [['playTwice', 'Play Twice'], ['changeTimes', 'Change Times'], ['cancel', 'Cancel']]
+  );
+  if (choice === 'cancel') return null;
+  const vol = joinTimeLabels(volLabels);
+  const msg = choice === 'playTwice'
+    ? `You would like to keep your current match at ${ownLabel} and also Volunteer to Sub at ${vol}.  Is this correct?`
+    : `You would like to Request a Sub for your current match at ${ownLabel} and Volunteer to Sub at ${vol}.  Is this correct?`;
+  const answer = await askChoiceModal(msg, [['yes', 'Yes'], ['no', 'No']]);
+  return answer === 'yes' ? choice : null;
+}
+
 // Handles the "already scheduled to play" conflict for one date the player is
 // volunteering for (only reachable in the 2-day warn window, where volunteering
 // is still allowed alongside their own match). If the match time is still
 // unknown, asks for it now — offering TBD, since the player may genuinely not
-// know it yet — rather than at page load (see warnScheduledDateRow). Choosing
-// TBD returns null: the caller should leave this date's volunteer record
-// untouched and tell the player to come back once the time is set. Otherwise
-// asks whether the player wants to play twice or have Rally look for a sub at
-// their own match time instead, and returns the (possibly reduced) times array
-// to submit for this date.
+// know it yet — rather than at page load (see warnScheduledDateRow). Returns
+// { action, times, matchTime, group }, where action is:
+//   'tbd'         leave this date's volunteer record untouched
+//   'ownTimeOnly' the only time picked is their own match time — nothing to volunteer for
+//   'cancel'      they clicked Cancel or No — submit nothing at all
+//   'playTwice' / 'changeTimes'  confirmed; `times` excludes their own match time
+// Writes no volunteer or sub request records itself.
 async function _resolveScheduledConflict(date, times, email, name) {
   const group = scheduledGroupByDate[date];
-  if (!group) return times; // shouldn't happen — fail open rather than block the submission
+  if (!group) return { action: 'none', times }; // shouldn't happen — fail open rather than block the submission
 
   let matchTime = scheduledMatchTime[date];
   if (!matchTime) {
     const chosen = await askVolMatchTimeModal(formatDate(date));
-    if (chosen === 'TBD') return null;
+    if (chosen === 'TBD') return { action: 'tbd' };
     matchTime = chosen;
     scheduledMatchTime[date] = matchTime;
     try {
@@ -4816,39 +4895,45 @@ async function _resolveScheduledConflict(date, times, email, name) {
     if (!isOverflowTime(matchTime)) {
       const chip = document.getElementById('chip-' + date + '-' + matchTime);
       if (chip) { chip.disabled = true; chip.style.cursor = 'not-allowed'; chip.onclick = null; }
+      const picked = volSelections[date] || [];
+      const i = picked.indexOf(matchTime);
+      if (i > -1) picked.splice(i, 1);
+      refreshDateRow(date);
+      updateVolSummary();
     }
   }
 
-  const emailLower = email.toLowerCase();
   const remainingTimes = times.filter(t => t !== matchTime);
+  if (!remainingTimes.length) return { action: 'ownTimeOnly', times: [], matchTime };
 
-  const wantsChangeTimes = await new Promise(resolve => {
-    showConfirmModal('Do you want to play twice or change times?', () => resolve(false), {
-      confirmLabel: 'Play twice',
-      cancelLabel:  'Change times',
-      onCancel:     () => resolve(true)
-    });
-  });
+  const choice = await askPlayTwiceOrChangeTimes(
+    formatDate(date),
+    TIME_LABELS[matchTime] || matchTime,
+    [...remainingTimes].sort().map(t => TIME_LABELS[t] || t)
+  );
+  if (!choice) return { action: 'cancel' };
+  return { action: choice, times: remainingTimes, matchTime, group };
+}
 
-  if (wantsChangeTimes) {
-    try {
-      requestCache = null;
-      const requests = await getRequests();
-      const hasOpenRequest = requests.some(r =>
-        r.email.toLowerCase() === emailLower &&
-        r.matchDate === date &&
-        r.matchTime === matchTime &&
-        r.status === 'open'
-      );
-      if (!hasOpenRequest) {
-        const partners = (group.players || []).filter(p => (p.email || '').toLowerCase() !== emailLower && p.name && p.email);
-        await apiPost({ action: 'submitRequest', name, email, matchDate: date, matchTime, groupLetter: group.letter, groupPlayers: partners });
-        clearCache();
-      }
-    } catch(e) {}
-  }
-
-  return remainingTimes;
+// "Change Times": opens a sub request for the player's own match, unless one is
+// already open.
+async function _requestSubForOwnMatch({ date, matchTime, group }, email, name) {
+  const emailLower = email.toLowerCase();
+  try {
+    requestCache = null;
+    const requests = await getRequests();
+    const hasOpenRequest = requests.some(r =>
+      r.email.toLowerCase() === emailLower &&
+      r.matchDate === date &&
+      r.matchTime === matchTime &&
+      r.status === 'open'
+    );
+    if (!hasOpenRequest) {
+      const partners = (group.players || []).filter(p => (p.email || '').toLowerCase() !== emailLower && p.name && p.email);
+      await apiPost({ action: 'submitRequest', name, email, matchDate: date, matchTime, groupLetter: group.letter, groupPlayers: partners });
+      clearCache();
+    }
+  } catch(e) {}
 }
 
 async function refreshAll() {
@@ -7234,6 +7319,14 @@ function applyAvailConfigToHomeCard(config) {
       <button class="confirm-modal-ok"    id="confirm-modal-ok">Confirm</button>
       <button class="confirm-modal-cancel" id="confirm-modal-cancel">Cancel</button>
     </div>
+  </div>
+</div>
+
+<!-- ── Choice Modal (Play Twice / Change Times and its Yes / No follow-up) ── -->
+<div id="choice-modal" role="dialog" aria-modal="true" aria-labelledby="choice-modal-msg">
+  <div class="confirm-modal-box">
+    <div id="choice-modal-msg" class="confirm-modal-msg"></div>
+    <div id="choice-modal-btns" class="choice-modal-btns"></div>
   </div>
 </div>
 

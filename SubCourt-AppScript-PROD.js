@@ -260,6 +260,11 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
     return { success: false, error: 'You are already scheduled to play at ' + (TIME_LABELS[req.matchTime] || req.matchTime) + ' that day, so you can\'t sub for this request.' };
   }
 
+  // A request with no time yet offers all slots — except the one the player is
+  // already playing, which they can never volunteer for.
+  var offeredTimes = (req.matchTime ? [req.matchTime] : TIMES.slice())
+    .filter(function(t) { return t !== ownMatch.matchTime; });
+
   // Scheduled to play at a different time (or Overflow) this same day — same as
   // the Volunteer to Sub screen, ask whether they want to play twice or have
   // Rally look for a sub at their own match time instead, before creating the
@@ -271,6 +276,7 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
       success: false,
       needsPlayTwiceChoice: true,
       ownMatchTimeLabel: TIME_LABELS[ownMatch.matchTime] || ownMatch.matchTime,
+      volunteerTimeLabels: offeredTimes.map(function(t) { return TIME_LABELS[t] || t; }),
       dateStr: formatDate(req.matchDate)
     };
   }
@@ -303,9 +309,7 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
 
   var alreadyFilled = req.status !== 'open';
   var filledNote = req.status === 'filled' ? 'has already been filled' : 'is no longer active';
-  var timeCode = req.matchTime
-    ? req.matchTime.replace(':', '_')
-    : TIMES.map(function(t) { return t.replace(':', '_'); }).join(',');
+  var timeCode = offeredTimes.map(function(t) { return t.replace(':', '_'); }).join(',');
   var volSheet = ss.getSheetByName(TABS.volunteers);
   // A player never gets more than one non-cancelled volunteer record on the same
   // date: if one already exists, this time slot is merged into it rather than a
