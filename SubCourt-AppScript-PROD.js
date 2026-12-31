@@ -2314,7 +2314,20 @@ function getPlayers() {
     }))
     .filter(p => p.name || p.email);
 }
-
+// Resolves a client-supplied email to its current roster record, or null if no
+// active player has that email. Use this anywhere a submission trusts a
+// client-provided email as someone's identity, instead of writing the raw
+// string straight to a sheet — a stale cached identity on a player's device
+// should not be able to write an outdated email into a Volunteers/Requests row.
+function resolveRosterPlayer(email) {
+  var e = (email || '').toString().trim().toLowerCase();
+  if (!e) return null;
+  var players = getPlayers();
+  for (var i = 0; i < players.length; i++) {
+    if (players[i].email === e) return players[i];
+  }
+  return null;
+}
 // Combined home-page bootstrap call — returns players + availConfig in one round trip.
 function getHomeData() {
   return {
@@ -2501,6 +2514,13 @@ function setEasternTimeZone() {
 }
 
 function submitRequest(params) {
+  var player = resolveRosterPlayer(params.email);
+  if (!player) {
+    return { success: false, error: 'That email address was not found in the league roster. Please refresh the page and sign in again.' };
+  }
+  params.name  = player.name;
+  params.email = player.email;
+
   const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(TABS.requests);
   var groupPlayersArr = [];
   if (params.groupPlayers) {
@@ -2669,6 +2689,13 @@ function upsertVolunteerTimes(sheet, name, email, date, times, timestampISO) {
 }
 
 function submitVolunteer(params) {
+  var player = resolveRosterPlayer(params.email);
+  if (!player) {
+    return { success: false, error: 'That email address was not found in the league roster. Please refresh the page and sign in again.' };
+  }
+  params.name  = player.name;
+  params.email = player.email;
+
   const sheet   = SpreadsheetApp.openById(SHEET_ID).getSheetByName(TABS.volunteers);
   const entries = JSON.parse(params.entries);
   entries.forEach(entry => {
