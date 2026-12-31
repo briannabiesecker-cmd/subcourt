@@ -282,28 +282,43 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
   }
   var ownRequestCreated = false;
   if (ownMatch.scheduled && playTwiceChoice === 'changeTimes') {
+    var isOwnRequest = function(r) {
+      return r.email.toLowerCase() === playerEmail &&
+        r.matchDate === req.matchDate &&
+        r.matchTime === ownMatch.matchTime &&
+        r.status === 'open';
+    };
+    var requestFailure = '';
     try {
-      var groupRow = _findMatchGroupRow(ss, req.matchDate, [playerEmail]);
-      if (groupRow) {
-        var hasOpenRequest = requests.some(function(r) {
-          return r.email.toLowerCase() === playerEmail &&
-            r.matchDate === req.matchDate &&
-            r.matchTime === ownMatch.matchTime &&
-            r.status === 'open';
+      if (!requests.some(isOwnRequest)) {
+        var groupRow = _findMatchGroupRow(ss, req.matchDate, [playerEmail]);
+        if (!groupRow) throw new Error('Your match group could not be found.');
+        var partners = (groupRow.players || []).filter(function(p) {
+          return p.email && p.email.toLowerCase() !== playerEmail && p.name;
         });
-        if (!hasOpenRequest) {
-          var partners = (groupRow.players || []).filter(function(p) {
-            return p.email && p.email.toLowerCase() !== playerEmail && p.name;
-          });
-          var ownReqResult = submitRequest({
-            name: playerName, email: playerEmail, matchDate: req.matchDate,
-            matchTime: ownMatch.matchTime, groupLetter: groupRow.letter, groupPlayers: partners
-          });
-          ownRequestCreated = !!(ownReqResult && ownReqResult.success);
-        }
+        var ownReqResult = submitRequest({
+          name: playerName, email: playerEmail, matchDate: req.matchDate,
+          matchTime: ownMatch.matchTime, groupLetter: groupRow.letter, groupPlayers: partners
+        });
+        if (ownReqResult && ownReqResult.success) ownRequestCreated = true;
+        else requestFailure = (ownReqResult && ownReqResult.error) || 'Unknown error.';
       }
     } catch (e) {
-      Logger.log('processVolunteerFromEmail: change-times sub request failed: ' + e.message);
+      requestFailure = e.message;
+    }
+    if (requestFailure) {
+      Logger.log('processVolunteerFromEmail: change-times sub request failed: ' + requestFailure);
+      // The request can be written before the failure (its confirmation email,
+      // say), so look before calling it failed.
+      if (getRequests().some(isOwnRequest)) {
+        ownRequestCreated = true;
+      } else {
+        return {
+          success: false,
+          error: 'Rally could not save a sub request for your ' + (TIME_LABELS[ownMatch.matchTime] || ownMatch.matchTime) +
+            ' match (' + requestFailure.replace(/\.$/, '') + '). No volunteer record was created. Check the Request a Sub page, then try again.'
+        };
+      }
     }
   }
 

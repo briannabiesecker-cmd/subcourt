@@ -2787,8 +2787,16 @@ async function submitVolFromEmail(playTwiceChoice) {
     });
     handleVolFromEmailResult(result);
   } catch(e) {
-    showAlert('vfe-alert', 'error', 'Something went wrong. Please try again.');
+    renderVolFromEmailStep('confirm');
+    showAlert('vfe-alert', 'error', volFromEmailErrorText(e));
   }
+}
+
+// The server's own explanation when it sent one; a generic line for network failures.
+function volFromEmailErrorText(e) {
+  return e.message === 'Request timed out' || e.message === 'Script load failed'
+    ? 'Something went wrong. Please try again.'
+    : e.message;
 }
 
 async function submitVolFromEmailMatchTime() {
@@ -2807,7 +2815,7 @@ async function submitVolFromEmailMatchTime() {
     });
     handleVolFromEmailResult(result);
   } catch(e) {
-    showAlert('vfe-alert', 'error', 'Something went wrong. Please try again.');
+    showAlert('vfe-alert', 'error', volFromEmailErrorText(e));
   }
 }
 
@@ -3976,6 +3984,7 @@ async function submitVolunteer() {
   });
 
   setBtns('Submitting…', true, false);
+  let subRequestSaved = false;
 
   try {
     // Dates the player is already scheduled to play (the 2-day warn window, where
@@ -4006,7 +4015,22 @@ async function submitVolunteer() {
       if (resolved.action === 'ownTimeOnly') ownTimeOnly.push({ date, matchTime: resolved.matchTime });
       if (resolved.action === 'changeTimes') ownSubRequests.push({ date, matchTime: resolved.matchTime, group: resolved.group });
     }
-    for (const r of ownSubRequests) await _requestSubForOwnMatch(r, email, name);
+    // A sub request that can't be saved stops the whole submission, so nobody is
+    // left volunteering while believing a sub is being found for their own match.
+    for (const r of ownSubRequests) {
+      try {
+        await _requestSubForOwnMatch(r, email, name);
+        subRequestSaved = true;
+      } catch(e) {
+        setBtns('Submit availability', false, false);
+        showAlert('vol-alert', 'error', 'Nothing was submitted.');
+        showWarningModal(
+          `Rally could not save a sub request for your ${TIME_LABELS[r.matchTime] || r.matchTime} match on ${formatDate(r.date)} (${e.message.replace(/\.$/, '')}). ` +
+          `No volunteer record was created. Check the Request a Sub page, then try again.`
+        );
+        return;
+      }
+    }
     const finalEntries = entries
       .filter(([date]) => !tbdSkippedDates.has(date))
       .map(([date]) => [date, volSelections[date]])
@@ -4071,7 +4095,9 @@ async function submitVolunteer() {
     clearCache();
     buildCalendar().then(() => loadMySubmissions(email));
   } catch(e) {
-    showAlert('vol-alert', 'error', 'Could not submit. Please try again or contact the coordinator.');
+    showAlert('vol-alert', 'error', subRequestSaved
+      ? 'Your sub request was saved, but your volunteer availability was not. Please try again or contact the coordinator.'
+      : 'Could not submit. Please try again or contact the coordinator.');
     setBtns('Submit availability', false, false);
   }
 }
@@ -4916,24 +4942,29 @@ async function _resolveScheduledConflict(date, times, email, name) {
 }
 
 // "Change Times": opens a sub request for the player's own match, unless one is
-// already open.
+// already open. Throws if no request could be saved.
 async function _requestSubForOwnMatch({ date, matchTime, group }, email, name) {
   const emailLower = email.toLowerCase();
-  try {
+  const isAlreadyOpen = async () => {
     requestCache = null;
     const requests = await getRequests();
-    const hasOpenRequest = requests.some(r =>
+    return requests.some(r =>
       r.email.toLowerCase() === emailLower &&
       r.matchDate === date &&
       r.matchTime === matchTime &&
       r.status === 'open'
     );
-    if (!hasOpenRequest) {
-      const partners = (group.players || []).filter(p => (p.email || '').toLowerCase() !== emailLower && p.name && p.email);
-      await apiPost({ action: 'submitRequest', name, email, matchDate: date, matchTime, groupLetter: group.letter, groupPlayers: partners });
-      clearCache();
-    }
-  } catch(e) {}
+  };
+  if (await isAlreadyOpen()) return;
+  const partners = (group.players || []).filter(p => (p.email || '').toLowerCase() !== emailLower && p.name && p.email);
+  try {
+    await apiPost({ action: 'submitRequest', name, email, matchDate: date, matchTime, groupLetter: group.letter, groupPlayers: partners });
+  } catch(e) {
+    // The request can be saved even though the call reports a failure (a timeout,
+    // or its confirmation email failing), so look before calling it failed.
+    if (!(await isAlreadyOpen().catch(() => false))) throw e;
+  }
+  clearCache();
 }
 
 async function refreshAll() {
