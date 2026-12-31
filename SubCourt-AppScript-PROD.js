@@ -6091,34 +6091,46 @@ function _nextDispatchRunWindow() {
   return { start: _formatClockTime(start, tz), end: _formatClockTime(end, tz) };
 }
 
+// One entry per match time for the subs-needed broadcast: the pending count plus
+// a single request for that time's "I CAN Sub" link. The link takes the request
+// Dispatch would fill last, so it stays open as long as any of them is.
+function _groupSubNeededByTime(requests) {
+  var slots = {};
+  _sortRequestsForDispatch(requests).forEach(function(req) {
+    var key = req.matchTime || '';
+    if (!slots[key]) slots[key] = { matchTime: key, count: 0 };
+    slots[key].count++;
+    slots[key].requestId = req.id;
+  });
+  var order = TIMES.concat(['', 'Overflow']);
+  return Object.keys(slots)
+    .sort(function(a, b) { return order.indexOf(a) - order.indexOf(b); })
+    .map(function(key) { return slots[key]; });
+}
+
 function buildSubNeededEmailHtml(requests) {
   var dateStr    = formatDate(requests[0].matchDate);
   var headerRow =
     '<tr style="border-bottom:2px solid #e5e7eb;">' +
     '<th style="text-align:left;padding:6px 12px 6px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b7280;font-weight:600;"></th>' +
-    '<th style="text-align:left;padding:6px 12px 6px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b7280;font-weight:600;">Needs Sub</th>' +
     '<th style="text-align:left;padding:6px 12px 6px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b7280;font-weight:600;white-space:nowrap;">Time</th>' +
-    '<th style="text-align:left;padding:6px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b7280;font-weight:600;">Other Players</th>' +
+    '<th style="text-align:center;padding:6px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b7280;font-weight:600;white-space:nowrap;">Subs Needed</th>' +
     '</tr>';
-  var dataRows = requests.map(function(req) {
-    var timeLabel  = TIME_LABELS[req.matchTime] || req.matchTime || 'TBD';
-    var otherNames = (req.groupPlayers || [])
-      .filter(function(p) { return (p.email || '').toLowerCase() !== (req.email || '').toLowerCase(); })
-      .map(function(p) { return p.name; }).join(', ');
+  var dataRows = _groupSubNeededByTime(requests).map(function(slot) {
+    var timeLabel  = TIME_LABELS[slot.matchTime] || slot.matchTime || 'TBD';
     // Routes into the Rally app itself (Volunteer to Sub tab) rather than the
     // standalone confirmation page, so a device with an already-verified identity
     // can confirm in one tap instead of typing an email address.
-    var linkUrl = APP_BASE_URL + '#volunteer-fromemail-' + encodeURIComponent(req.id);
-    var buttonHtml = req.matchTime === 'Overflow'
+    var linkUrl = APP_BASE_URL + '#volunteer-fromemail-' + encodeURIComponent(slot.requestId);
+    var buttonHtml = slot.matchTime === 'Overflow'
       ? '<span style="display:inline-block;padding:7px 14px;background-color:#9ca3af;color:#f3f4f6;border-radius:4px;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:700;white-space:nowrap;">I CAN Sub</span>'
       : '<a href="' + linkUrl + '" style="display:inline-block;padding:7px 14px;background-color:#1a5c3a;color:#ffffff;text-decoration:none;border-radius:4px;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:700;white-space:nowrap;">I CAN Sub</a>';
     return '<tr style="border-bottom:1px solid #f0f0f0;">' +
       '<td style="padding:10px 12px 10px 0;vertical-align:middle;">' +
         buttonHtml +
       '</td>' +
-      '<td style="padding:10px 12px 10px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111111;vertical-align:middle;">' + (req.name || '') + '</td>' +
       '<td style="padding:10px 12px 10px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111111;vertical-align:middle;white-space:nowrap;">' + timeLabel + '</td>' +
-      '<td style="padding:10px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111111;vertical-align:middle;">' + otherNames + '</td>' +
+      '<td style="padding:10px 0;text-align:center;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111111;vertical-align:middle;">' + slot.count + '</td>' +
       '</tr>';
   }).join('');
 
@@ -6141,7 +6153,7 @@ function buildSubNeededEmailHtml(requests) {
     '<tr><td style="padding:24px;">' +
     '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">' +
     '<tr><td colspan="4" style="padding-bottom:16px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111111;">' +
-      'Substitutes are needed for <strong>' + dateStr + '</strong>. Click <strong>I CAN Sub</strong> if you are available to substitute for any of the players listed below.' +
+      'Substitutes are needed for <strong>' + dateStr + '</strong>. Click <strong>I CAN Sub</strong> for any time you are available to substitute.' +
     '</td></tr>' +
     '<tr><td colspan="4"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">' +
     headerRow + dataRows +
@@ -6158,14 +6170,11 @@ function buildSubNeededEmailText(requests, targetDate) {
   var dateStr = formatDate(targetDate);
   var lines   = [];
   lines.push('Substitutes are needed for ' + dateStr + '.');
-  lines.push('If you can sub for any of the players below, click the "I CAN Sub" link in the HTML version of this email.');
+  lines.push('If you can sub at any of the times below, click the "I CAN Sub" link in the HTML version of this email.');
   lines.push('');
-  requests.forEach(function(req) {
-    var timeLabel  = TIME_LABELS[req.matchTime] || req.matchTime || 'TBD';
-    var otherNames = (req.groupPlayers || [])
-      .filter(function(p) { return (p.email || '').toLowerCase() !== (req.email || '').toLowerCase(); })
-      .map(function(p) { return p.name; }).join(', ');
-    lines.push('Needs Sub: ' + (req.name || '') + '  |  Time: ' + timeLabel + '  |  Other Players: ' + otherNames);
+  _groupSubNeededByTime(requests).forEach(function(slot) {
+    var timeLabel = TIME_LABELS[slot.matchTime] || slot.matchTime || 'TBD';
+    lines.push('Time: ' + timeLabel + '  |  Subs Needed: ' + slot.count);
   });
   var nextRun = _nextDispatchRunWindow();
   if (nextRun) {
