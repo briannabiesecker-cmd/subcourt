@@ -205,7 +205,7 @@ function _resolvePlayerOwnMatchTime(ss, matchDate, playerEmail, ownMatchTime, pl
   if (!Object.prototype.hasOwnProperty.call(playingElsewhere, emailLower)) {
     return { scheduled: false, matchTime: '' };
   }
-  var theirTime = (playingElsewhere[emailLower] || '').toString().trim();
+  var theirTime = (playingElsewhere[emailLower][0] || '').toString().trim();
   if (theirTime) return { scheduled: true, matchTime: theirTime };
 
   ownMatchTime = (ownMatchTime || '').toString().trim();
@@ -4739,7 +4739,9 @@ function _getPlayerMatchTimesForDate(ss, matchDate) {
     var time = (r[16] || '').toString().trim();
     for (var pi = 0; pi < 4; pi++) {
       var email = (r[5 + pi * 2] || '').toString().toLowerCase().trim();
-      if (email && !Object.prototype.hasOwnProperty.call(map, email)) map[email] = time;
+      if (!email) continue;
+      if (!Object.prototype.hasOwnProperty.call(map, email)) map[email] = [];
+      map[email].push(time);
     }
   });
   return map;
@@ -4852,12 +4854,12 @@ function runMatch(params) {
     // per MatchGroups — a separate thing from anything in SubRequests above.
     const emailLower = v.email.toLowerCase();
     if (Object.prototype.hasOwnProperty.call(playingElsewhere, emailLower)) {
-      const theirTime = playingElsewhere[emailLower];
+      const theirTimes = playingElsewhere[emailLower]; // one per match — usually one, occasionally two
 
       // Exact same day+time as this request is a literal double-booking — never
       // assign, and correct the volunteer record since it's wrong about them
       // being free then.
-      if (matchTime && theirTime && theirTime === matchTime) {
+      if (matchTime && theirTimes.indexOf(matchTime) !== -1) {
         _removeConflictingVolunteerTime(ss, v, matchTime);
         anyAlreadyScheduled = true;
         return false;
@@ -4868,20 +4870,23 @@ function runMatch(params) {
 
       // Only a match at one of the four times restricts them. A TBD or Overflow
       // group has no court time yet, so nothing further applies.
-      if (TIMES.includes(theirTime)) {
+      const courtTimes = theirTimes.filter(t => TIMES.includes(t));
+      if (courtTimes.length) {
         // Scheduled at a different time this same day.
-        // Whether they can be assigned depends on their own open sub request
+        // Whether they can be assigned depends on their own open sub requests
         // (if any) and this dispatch run's Expand Volunteers setting.
-        const ownOpenRequest = requests.find(r =>
+        const leaving = requests.filter(r =>
           r.email.toLowerCase() === emailLower &&
           r.matchDate === matchDate &&
-          r.status === 'open'
-        );
-        const ownOpenNonEightAm = ownOpenRequest && TIMES.includes(ownOpenRequest.matchTime) && ownOpenRequest.matchTime !== '08:00';
-        if (ownOpenNonEightAm) {
+          r.status === 'open' &&
+          TIMES.includes(r.matchTime) && r.matchTime !== '08:00'
+        ).map(r => r.matchTime);
+        if (leaving.length) {
           // Own open request at 9:30, 11:00, or 12:30 — only an 8:00 assignment
-          // is allowed, regardless of Expand Volunteers.
-          if (matchTime !== '08:00') { anyAlreadyScheduled = true; return false; }
+          // is allowed. With a second court time they aren't asking to leave,
+          // that assignment also needs Expand Volunteers.
+          const stillPlayingToo = courtTimes.length > 1 && !courtTimes.every(t => leaving.includes(t));
+          if (matchTime !== '08:00' || (stillPlayingToo && !expandVolunteers)) { anyAlreadyScheduled = true; return false; }
         } else if (!expandVolunteers) {
           // Own open request at 8am, or no open request at all — only allow
           // when this dispatch run has Expand Volunteers turned on.
