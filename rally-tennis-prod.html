@@ -2349,7 +2349,8 @@ function navigateToView(name, btn) {
   if (name === 'directory') loadDirectoryView();
   if (name === 'admin') {
     if (sessionStorage.getItem('adminAuthenticated') === 'true') {
-      unlockAdmin(sessionStorage.getItem('adminName') || '');
+      if (getAdminToken()) unlockAdmin(sessionStorage.getItem('adminName') || '');
+      else adminSignOut();
     }
   }
 }
@@ -2406,7 +2407,21 @@ async function apiPostWithRetry(payload, retries = 1, delayMs = 1000, timeoutMs 
   throw lastErr;
 }
 
+// Calls the server only answers for a signed-in admin. updatePlayer is included
+// because changing an admin's email address also needs the sign-in.
+const ADMIN_ACTIONS = new Set([
+  'getPlayersWithRatings', 'getPlayerProfilesPageData', 'getCoordinatorRatings', 'getCoordinatorRankings',
+  'saveCoordinatorRatings', 'saveCoordinatorRankings', 'recalculateAnitaRatings', 'generateSchedule',
+  'runMatch', 'debugMatch', 'debugAdmin', 'getAdminConfigTables', 'updatePlayer'
+]);
+function getAdminToken() { return sessionStorage.getItem('adminToken') || ''; }
+function adminSessionEnded(message) {
+  adminSignOut();
+  showAlert('admin-auth-alert', 'error', message);
+}
+
 async function apiGetWithParams(params, timeoutMs = 30000) {
+  if (ADMIN_ACTIONS.has(params.action) && getAdminToken()) params = { ...params, adminToken: getAdminToken() };
   return new Promise((resolve, reject) => {
     const callbackName = 'jsonp_' + Date.now() + '_' + Math.random().toString(36).slice(2);
     const script = document.createElement('script');
@@ -2420,6 +2435,7 @@ async function apiGetWithParams(params, timeoutMs = 30000) {
       clearTimeout(timeout);
       delete window[callbackName];
       if (document.body.contains(script)) document.body.removeChild(script);
+      if (data && data.adminAuthRequired) adminSessionEnded(data.error);
       if (data && data.error) reject(new Error(data.error));
       else resolve(data);
     };
@@ -5109,6 +5125,7 @@ async function verifyAdminCode() {
       showAlert('admin-auth-alert', 'error', result.error || 'Invalid code.');
       return;
     }
+    sessionStorage.setItem('adminToken', result.token || '');
     sessionStorage.setItem('adminAuthenticated', 'true');
     sessionStorage.setItem('adminEmail', email);
     sessionStorage.setItem('adminName', name);
@@ -5137,6 +5154,7 @@ function adminSignOut() {
   sessionStorage.removeItem('adminAuthenticated');
   sessionStorage.removeItem('adminEmail');
   sessionStorage.removeItem('adminName');
+  sessionStorage.removeItem('adminToken');
   document.getElementById('admin-auth-panel').style.display = 'block';
   document.getElementById('admin-content').style.display = 'none';
   clearTypeahead('adm');
@@ -5482,9 +5500,10 @@ async function saveAllRatings() {
   try {
     // Use fetch for ratings save — avoids JSONP 30s timeout on large payloads
     const qs = `action=saveCoordinatorRatings&coordEmail=${encodeURIComponent(email)}&ratings=${encodeURIComponent(JSON.stringify(ratings))}`;
-    const resp = await fetch(`${SCRIPT_URL}?${qs}`);
+    const resp = await fetch(`${SCRIPT_URL}?${qs}&adminToken=${encodeURIComponent(getAdminToken())}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const result = await resp.json();
+    if (result.adminAuthRequired) { adminSessionEnded(result.error); return; }
     if (!result.success) {
       showAlert('players-alert', 'error', result.error === 'not_assigned'
         ? 'Your account is not assigned to a rating slot. Ask the system admin to add your email to columns G–K in the Players sheet.'
@@ -5661,9 +5680,10 @@ async function saveAllRankings() {
   try {
     // Use fetch, not JSONP — avoids the 30s JSONP timeout on a large payload.
     const qs = `action=saveCoordinatorRankings&coordEmail=${encodeURIComponent(email)}&rankings=${encodeURIComponent(JSON.stringify(rankings))}`;
-    const resp = await fetch(`${SCRIPT_URL}?${qs}`);
+    const resp = await fetch(`${SCRIPT_URL}?${qs}&adminToken=${encodeURIComponent(getAdminToken())}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const result = await resp.json();
+    if (result.adminAuthRequired) { adminSessionEnded(result.error); return; }
     if (!result.success) {
       showAlert('players-alert', 'error', result.error === 'not_assigned'
         ? 'Your account is not assigned to a ranking slot. Ask the system admin to add your email to columns G–K in the Players sheet.'
@@ -6928,7 +6948,7 @@ async function dirSaveMyInfo() {
       err.style.display = '';
     }
   } catch(e) {
-    err.textContent = 'Save failed. Please try again.';
+    err.textContent = /sign in to Admin|cannot start with/.test(e.message) ? e.message : 'Save failed. Please try again.';
     err.style.display = '';
   } finally {
     btn.disabled = false;

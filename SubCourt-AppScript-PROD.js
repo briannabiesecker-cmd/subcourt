@@ -2018,12 +2018,77 @@ function runAutoDispatch() {
 }
 
 // ──────────────────────────────────────────────────
+// ADMIN SESSIONS
+// ──────────────────────────────────────────────────
+// Names ending in "_" cannot be called from a web page with google.script.run.
+
+// Calls that read or change player ratings (or return the email service key).
+var ADMIN_ONLY_ACTIONS = [
+  'getPlayersWithRatings', 'getPlayerProfilesPageData', 'getCoordinatorRatings', 'getCoordinatorRankings',
+  'saveCoordinatorRatings', 'saveCoordinatorRankings', 'recalculateAnitaRatings', 'generateSchedule',
+  'runMatch', 'debugMatch', 'debugAdmin', 'getAdminConfigTables'
+];
+var ADMIN_SESSION_MS      = 12 * 60 * 60 * 1000;
+var ADMIN_SESSION_PREFIX  = 'admin_session_';
+var ADMIN_MAX_WRONG_CODES = 5;
+
+function _issueAdminSession_(email) {
+  var props = PropertiesService.getScriptProperties();
+  var all   = props.getProperties();
+  Object.keys(all).forEach(function(key) {
+    if (key.indexOf(ADMIN_SESSION_PREFIX) !== 0) return;
+    if (new Date() > new Date(JSON.parse(all[key]).expiry)) props.deleteProperty(key);
+  });
+  var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  props.setProperty(ADMIN_SESSION_PREFIX + token, JSON.stringify({
+    email: email, expiry: new Date(Date.now() + ADMIN_SESSION_MS).toISOString()
+  }));
+  return token;
+}
+
+// The signed-in admin's email, or '' if the token is missing, unknown, expired,
+// or belongs to someone who is no longer an admin.
+function _adminSessionEmail_(token) {
+  if (!token) return '';
+  var stored = PropertiesService.getScriptProperties().getProperty(ADMIN_SESSION_PREFIX + token);
+  if (!stored) return '';
+  var data = JSON.parse(stored);
+  if (new Date() > new Date(data.expiry)) return '';
+  return isAdminEmail(data.email) ? data.email : '';
+}
+
+// Text starting like this would be run by Google Sheets as a formula, which
+// could copy the ratings column into a field that anyone can read.
+function _hasFormulaText_(value) {
+  if (typeof value === 'string') {
+    var text = value.trim();
+    if (text.charAt(0) === '=') return true;
+    if ((text.charAt(0) === '+' || text.charAt(0) === '-') && !/^[+\-][\d\s().\-]*$/.test(text)) return true;
+    if (text.charAt(0) === '[' || text.charAt(0) === '{') {
+      try { return _hasFormulaText_(JSON.parse(text)); } catch (e) { return false; }
+    }
+    return false;
+  }
+  if (value && typeof value === 'object') {
+    return Object.keys(value).some(function(key) { return _hasFormulaText_(value[key]); });
+  }
+  return false;
+}
+
+// ──────────────────────────────────────────────────
 // ROUTING
 // ──────────────────────────────────────────────────
 
 function doGet(e) {
   const action   = e.parameter.action;
   const callback = e.parameter.callback;
+
+  if (_hasFormulaText_(e.parameter)) {
+    const refused = JSON.stringify({ success: false, error: 'Text cannot start with "=", "+" or "-".' });
+    return ContentService
+      .createTextOutput(callback ? callback + '(' + refused + ')' : refused)
+      .setMimeType(callback ? ContentService.MimeType.JAVASCRIPT : ContentService.MimeType.JSON);
+  }
 
   // Volunteer from email link — returns an HTML confirmation page, not JSONP
   if (action === 'volunteerFromEmail') return handleVolunteerFromEmail(e);
@@ -2033,7 +2098,16 @@ function doGet(e) {
   let result;
 
   try {
-    if (action === 'getRequests')          result = getRequests();
+    const adminOnly = ADMIN_ONLY_ACTIONS.indexOf(action) !== -1;
+    const adminEmail = adminOnly ? _adminSessionEmail_(e.parameter.adminToken) : '';
+    // A coordinator's own ratings are looked up by the signed-in email, not by whatever was sent.
+    if (adminEmail) { e.parameter.email = adminEmail; e.parameter.coordEmail = adminEmail; }
+
+    if (adminOnly && !adminEmail) {
+      result = { success: false, adminAuthRequired: true,
+                 error: 'Admin sign-in needed. Refresh Rally, then sign in to Admin again.' };
+    }
+    else if (action === 'getRequests')          result = getRequests();
     else if (action === 'getRequestPageData') result = getRequestPageData();
     else if (action === 'getVolunteers')   result = getVolunteers();
     else if (action === 'getPlayers')      result = getPlayers();
@@ -3011,7 +3085,35 @@ function verifyAdminCode(params) {
   var email = (params.email || '').toLowerCase().trim();
   var code  = (params.code  || '').trim();
   if (!email || !code) return { success: false, error: 'Email and code required.' };
-  return _verifyOneTimeCode('admin_code_' + email, code);
+  var key  = 'admin_code_' + email;
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return { success: false, error: 'Rally is busy. Please try again.' };
+  try {
+    var result = _verifyOneTimeCode(key, code);
+    if (result.success) result.token = _issueAdminSession_(email);
+    else _countWrongAdminCode_(key, code, result);
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Cancels a code after too many different wrong guesses. A repeat of the same
+// wrong code (the page retries once by itself) is counted once.
+function _countWrongAdminCode_(key, code, result) {
+  var props  = PropertiesService.getScriptProperties();
+  var stored = props.getProperty(key);
+  if (!stored) return;
+  var data = JSON.parse(stored);
+  if (data.code === code || data.lastWrong === code) return;
+  data.wrong     = (data.wrong || 0) + 1;
+  data.lastWrong = code;
+  if (data.wrong >= ADMIN_MAX_WRONG_CODES) {
+    props.deleteProperty(key);
+    result.error = 'Too many incorrect codes. Please request a new one.';
+  } else {
+    props.setProperty(key, JSON.stringify(data));
+  }
 }
 
 // Sent when a device tries to switch its remembered player to someone else —
@@ -3578,6 +3680,10 @@ function updatePlayer(params) {
   var col = getColMap(sheet);
 
   var oldEmail = (sheet.getRange(rowIndex, col.email + 1).getValue() || '').toString().toLowerCase().trim();
+  // Sign-in codes go to this address, so only a signed-in admin may change it.
+  if (oldEmail !== email && oldEmail && isAdminEmail(oldEmail) && !_adminSessionEmail_(params.adminToken)) {
+    return { success: false, error: 'To change an admin\'s email address, sign in to Admin first.' };
+  }
   var oldSubOnly = _readFlagCell(sheet, rowIndex, col.subOnlyCol);
   var oldInactive = _readFlagCell(sheet, rowIndex, col.inactiveCol);
   var oldSecondaryEmail = (sheet.getRange(rowIndex, col.secondaryEmailCol + 1).getValue() || '').toString().trim();
