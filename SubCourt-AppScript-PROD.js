@@ -6329,9 +6329,9 @@ function _groupTimeLabel(g) {
   return g.time ? (TIME_LABELS[g.time] || g.time) : g.letter;
 }
 
-// Matches each just-cancelled "no sub found" request to its MatchGroups row (by the
-// requester's own email appearing among that group's 4 players) so the leftover-
-// volunteers email can flag it — the requester's name in red with a marker, plus a
+// Matches each just-cancelled "no sub found" request to its MatchGroups row (the
+// group recorded on the request, since the requester may be playing in more than
+// one that day) so the leftover-volunteers email can flag it — the requester's name in red with a marker, plus a
 // footnote with a mailto: link addressed to all 4 group members. Multiple unfilled
 // groups on the same date get *, **, *** etc. in order.
 function _buildUnfilledGroupNotes(unfilledRequests, groups) {
@@ -6340,9 +6340,20 @@ function _buildUnfilledGroupNotes(unfilledRequests, groups) {
   (unfilledRequests || []).forEach(function(req) {
     var reqEmailLower = (req.email || '').toLowerCase();
     if (!reqEmailLower) return;
-    var group = (groups || []).find(function(g) {
+    var theirGroups = (groups || []).filter(function(g) {
       return g.players.some(function(p) { return p.email && p.email.toLowerCase() === reqEmailLower; });
     });
+    // Without a usable group letter, go by which group shares the most teammates
+    // listed on the request.
+    var teammates = (req.groupPlayers || []).map(function(p) { return (p.email || '').toLowerCase(); });
+    var shared = function(g) {
+      return g.players.filter(function(p) {
+        var e = (p.email || '').toLowerCase();
+        return e && e !== reqEmailLower && teammates.indexOf(e) !== -1;
+      }).length;
+    };
+    var group = theirGroups.find(function(g) { return g.letter === req.groupLetter; }) ||
+      theirGroups.sort(function(a, b) { return shared(b) - shared(a); })[0];
     if (!group) return;
     var emails = group.players.map(function(p) { return p.email; }).filter(Boolean);
     if (!emails.length) return;
