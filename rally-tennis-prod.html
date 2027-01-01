@@ -2226,9 +2226,16 @@ function localDateStr(d) {
     String(d.getDate()).padStart(2, '0');
 }
 
+// Every "what is your match time?" picker offers the same six choices: the four
+// slots, TBD and Overflow.
+function matchTimeOptionsHtml(labels = TIME_LABELS) {
+  return TIMES.map(t => `<option value="${t}">${labels[t]}</option>`).join('') +
+    '<option value="TBD">TBD</option><option value="Overflow">Overflow</option>';
+}
+
 // True for match dates that are tomorrow or the day after — mirrors the backend's
-// _isTomorrowOrDayAfterTomorrow(). Requests this close to match day must have a
-// real court time; TBD is not allowed.
+// _isTomorrowOrDayAfterTomorrow(). For requests this close to match day with no
+// court time on file, the player is asked which of the six choices applies.
 function isNearTermRequestDate(dateStr) {
   if (!dateStr) return false;
   const today  = new Date(localDateStr() + 'T00:00:00');
@@ -2713,8 +2720,7 @@ function renderVolFromEmailStep(step, data) {
         '<button class="btn btn-primary" onclick="submitVolFromEmail()" style="font-size:15px;padding:10px 24px;">Yes, I Can Sub</button>' +
       '</div>';
   } else if (step === 'needsMatchTime') {
-    const timeOptions = TIMES.map(t => '<option value="' + t + '">' + TIME_LABELS[t] + '</option>').join('') +
-      '<option value="Overflow">Overflow</option>';
+    const timeOptions = matchTimeOptionsHtml();
     body.innerHTML =
       '<div style="font-size:20px;font-weight:700;color:var(--ink);margin-bottom:10px;">What time are you playing on ' + data.dateStr + '?</div>' +
       '<div style="font-size:15px;color:var(--ink-mid);line-height:1.6;margin-bottom:16px;">You are scheduled to play tennis that day. Please select your match time so Rally can check for a conflict.</div>' +
@@ -2725,6 +2731,13 @@ function renderVolFromEmailStep(step, data) {
       '<div style="display:flex;gap:10px;justify-content:flex-end;">' +
         '<button class="btn btn-secondary" onclick="closeVolFromEmailModal()" style="font-size:15px;padding:10px 20px;">Cancel</button>' +
         '<button class="btn btn-primary" onclick="submitVolFromEmailMatchTime()" style="font-size:15px;padding:10px 24px;">Continue</button>' +
+      '</div>';
+  } else if (step === 'tbdWait') {
+    body.innerHTML =
+      '<div style="font-size:15px;color:var(--ink);line-height:1.6;margin-bottom:20px;">Your match time for ' + dateStr +
+        ' hasn\'t been set yet. Wait until Chelsea sets it, then come back and submit your availability for that day.</div>' +
+      '<div style="display:flex;justify-content:flex-end;">' +
+        '<button class="btn btn-primary" onclick="closeVolFromEmailModal()" style="font-size:15px;padding:10px 24px;">OK</button>' +
       '</div>';
   } else if (step === 'processing') {
     body.innerHTML =
@@ -2805,6 +2818,8 @@ async function submitVolFromEmailMatchTime() {
     showAlert('vfe-alert', 'error', 'Please select a time.');
     return;
   }
+  // Same as the calendar: no volunteer record until the match time is known.
+  if (sel === 'TBD') { renderVolFromEmailStep('tbdWait'); return; }
   try {
     const result = await apiPost({
       action: 'volunteerFromEmailSubmit',
@@ -3051,24 +3066,23 @@ async function onReqDateChange() {
       return `<span style="font-weight:${isMe ? '700' : '500'};color:${isMe ? 'var(--clay)' : 'var(--ink)'};white-space:nowrap;">${p.name}${isMe ? ' ★' : ''}</span>`;
     }).join('<span style="color:var(--line);margin:0 5px;">|</span>');
 
-    // A known real court time is final here — no confirm/change control. Entering
-    // (or, for an Overflow match, re-entering) a time is only offered when there
-    // isn't one yet: blank/TBD, or Overflow (which also has no real time set).
+    // A known real court time is final here — no confirm/change control. The
+    // picker is only offered when there isn't one: blank/TBD, or Overflow.
     const needsTimePick = isNearTermRequestDate(matchDate) && !reqAutoFill.matchTime;
     const timeLabel = reqAutoFill.matchTime
       ? (TIME_LABELS[reqAutoFill.matchTime] || reqAutoFill.matchTime)
       : (needsTimePick ? 'Required below' : (reqAutoFill.overflow ? 'Overflow' : 'TBD'));
 
     const overflowNoteHtml = reqAutoFill.overflow
-      ? `<div class="alert alert-error" style="margin:8px 0 0;">This match was in Overflow status — please enter its actual court time below.</div>`
+      ? `<div class="alert alert-error" style="margin:8px 0 0;">This match is listed as Overflow — select its current match time below.</div>`
       : '';
 
     const timePickerHtml = needsTimePick
       ? `<div style="margin-top:8px;">
-           <label style="font-size:12px;font-weight:600;color:var(--danger);">Match time required — this date is within 2 days, TBD is not allowed</label>
+           <label style="font-size:12px;font-weight:600;color:var(--danger);">Select your match time — choose TBD if your group doesn't have one yet</label>
            <select id="req-time-required" style="width:100%;margin-top:3px;font-size:14px;padding:7px 9px;border:1.5px solid var(--danger);border-radius:8px;box-sizing:border-box;">
              <option value="" selected disabled>Select a time…</option>
-             ${TIMES.map(t => `<option value="${t}">${TIME_LABELS[t]}</option>`).join('')}
+             ${matchTimeOptionsHtml()}
            </select>
          </div>`
       : '';
@@ -3106,15 +3120,16 @@ async function submitRequest() {
   }
   // A known real court time is final and always used as-is — only a blank/TBD or
   // Overflow time (both leave reqAutoFill.matchTime empty) requires the player to
-  // pick one here.
+  // choose here. TBD is submitted as a blank time.
   let matchTime = reqAutoFill.matchTime || '';
   if (!matchTime && isNearTermRequestDate(matchDate)) {
     const timeSel = document.getElementById('req-time-required');
-    matchTime = timeSel ? timeSel.value : '';
-    if (!matchTime) {
-      showAlert('req-alert', 'error', 'Please select a match time — TBD is not allowed for requests within the next two days.');
+    const choice = timeSel ? timeSel.value : '';
+    if (!choice) {
+      showAlert('req-alert', 'error', "Please select a match time — choose TBD if your group doesn't have one yet.");
       return;
     }
+    matchTime = choice === 'TBD' ? '' : choice;
   }
   const partners  = reqAutoFill.partners.filter(p => p.name && p.email);
 
@@ -3396,9 +3411,9 @@ function _reqCheckboxHtml(key) {
   return `<input type="checkbox" onchange="onReqScheduleCheck(this,'${key}')" style="width:18px;height:18px;cursor:pointer;" />`;
 }
 
-// Match dates within 2 days can't be TBD — a required time picker replaces the checkbox.
+// Within 2 days with no court time on file, a required time picker replaces the checkbox.
 function _reqTimeSelectHtml(key) {
-  const opts = TIMES.map(t => `<option value="${t}">${TIME_LABELS_SHORT[t]}</option>`).join('');
+  const opts = matchTimeOptionsHtml(TIME_LABELS_SHORT);
   return `<select onchange="onReqScheduleTimeSelect(this,'${key}')" style="font-size:12px;padding:3px 4px;border:1.5px solid var(--danger);border-radius:6px;">
     <option value="" selected disabled>Time?</option>${opts}
   </select>`;
@@ -3473,7 +3488,7 @@ async function onReqScheduleTimeSelect(select, key) {
   if (!time) return;
   const slot = reqScheduleData[key];
   if (!slot) return;
-  slot.matchTime = time;
+  slot.matchTime = time === 'TBD' ? '' : time;
   const { name, email } = getTypeaheadValue('req');
 
   select.disabled = true;
@@ -4826,9 +4841,7 @@ function askVolMatchTimeModal(dateLabel) {
     document.getElementById('vol-match-time-date').textContent = dateLabel;
     const sel = document.getElementById('vol-match-time-select');
     sel.innerHTML = '<option value="" selected disabled>Select a time…</option>' +
-      TIMES.map(t => `<option value="${t}">${TIME_LABELS[t]}</option>`).join('') +
-      '<option value="Overflow">Overflow</option>' +
-      '<option value="TBD">Not set yet</option>';
+      matchTimeOptionsHtml();
     modal.style.display = 'flex';
     const btn = document.getElementById('vol-match-time-continue');
     btn.onclick = () => {
@@ -7290,6 +7303,7 @@ function applyAvailConfigToHomeCard(config) {
           <option value="09:30">9:30 AM</option>
           <option value="11:00">11:00 AM</option>
           <option value="12:30">12:30 PM</option>
+          <option value="Overflow">Overflow</option>
         </select>
       </div>
     </div>

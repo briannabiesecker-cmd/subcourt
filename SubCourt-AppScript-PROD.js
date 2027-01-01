@@ -384,7 +384,7 @@ function handleVolunteerFromEmail(e) {
     // Mirrors the Volunteer to Sub screen's conflict handling: if the player is
     // scheduled to play that day with no match time recorded yet,
     // processVolunteerFromEmail comes back with needsMatchTime and this page
-    // collects it (Overflow included, no TBD option) before resubmitting. Once
+    // collects it before resubmitting (TBD stops here — no record yet). Once
     // the time is known, an exact conflict is blocked outright; scheduled at a
     // different time (or Overflow) instead comes back with needsPlayTwiceChoice,
     // prompting the player the same "play twice or change times" question the
@@ -393,7 +393,7 @@ function handleVolunteerFromEmail(e) {
     var reqIdJs   = requestId.replace(/'/g, "\\'");
     var timeOptionsHtml = (TIMES.map(function(t) {
       return '<option value="' + t + '">' + TIME_LABELS[t] + '</option>';
-    }).join('') + '<option value="Overflow">Overflow</option>').replace(/'/g, "\\'");
+    }).join('') + '<option value="TBD">TBD</option><option value="Overflow">Overflow</option>').replace(/'/g, "\\'");
     return wrap(
       '<div id="pg">' +
         '<h2 style="color:#1a5c3a;font-size:22px;margin-bottom:8px;">I can sub' + timeLabel + '<br>on ' + dateStr + '</h2>' +
@@ -487,6 +487,10 @@ function handleVolunteerFromEmail(e) {
               'var em2=document.getElementById(\'errmsg2\');' +
               'em2.textContent=\'Please select a time.\';' +
               'em2.style.display=\'block\';' +
+              'return;' +
+            '}' +
+            'if(sel===\'TBD\'){' +
+              'document.getElementById(\'pg\').innerHTML=\'<p>Your match time has not been set yet. Wait until Chelsea sets it, then come back and volunteer for that day.</p>\';' +
               'return;' +
             '}' +
             'document.getElementById(\'pg\').innerHTML=\'<p style="color:#6b7280;">Processing…</p>\';' +
@@ -2578,15 +2582,9 @@ function submitRequest(params) {
   var groupLetter = matchGroupRow ? matchGroupRow.letter : explicitGroupLetter;
 
   // Court times only ever exist within 2 days of the match, and MatchGroups is
-  // authoritative in that window. A group still marked Overflow needs the player
-  // to supply a real time before a request can go through — same as a blank/TBD
-  // time — rather than being blocked outright; server-side, not just a hidden
-  // frontend control.
+  // authoritative in that window. A blank (TBD) or Overflow time is accepted.
   var submittedTime = params.matchTime ? params.matchTime.toString().trim() : '';
   var nearTermGroup = _isTomorrowOrDayAfterTomorrow(reqDate) ? matchGroupRow : null;
-  if (nearTermGroup && nearTermGroup.time === 'Overflow' && !submittedTime) {
-    return { success: false, error: 'This match is in Overflow status — please select a match time, or contact your coordinator.' };
-  }
 
   const groupPlayers = JSON.stringify(groupPlayersArr);
   const row = [
