@@ -229,7 +229,32 @@ function _isExactMatchConflict(ownMatch, matchTime) {
   return !!(ownMatch.matchTime && !_isOverflowTime(ownMatch.matchTime) && matchTime && ownMatch.matchTime === matchTime);
 }
 
-function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwiceChoice) {
+// Every group the player is in on matchDate — usually one, occasionally two.
+function _getPlayerGroupsForDate(ss, matchDate, playerEmail) {
+  var sheet = ss.getSheetByName(TABS.matchGroups);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  var emailLower = (playerEmail || '').toLowerCase();
+  var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 17).getValues();
+  var groups = [];
+  rows.forEach(function(r) {
+    var rowDate = r[2] instanceof Date
+      ? Utilities.formatDate(r[2], Session.getScriptTimeZone(), 'yyyy-MM-dd')
+      : (r[2] ? r[2].toString() : '');
+    if (rowDate !== matchDate) return;
+    var players = [];
+    var isTheirs = false;
+    for (var pi = 0; pi < 4; pi++) {
+      var nm = (r[4 + pi * 2] || '').toString().trim();
+      var em = (r[5 + pi * 2] || '').toString().trim();
+      if (em.toLowerCase() === emailLower) isTheirs = true;
+      if (nm && em) players.push({ name: nm, email: em });
+    }
+    if (isTheirs) groups.push({ letter: (r[3] || '').toString().trim(), time: (r[16] || '').toString().trim(), players: players });
+  });
+  return groups;
+}
+
+function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwiceChoice, ownGroupTimes, ownGroupLetter) {
   requestId       = (requestId       || '').trim();
   playerEmail     = (playerEmail     || '').trim().toLowerCase();
   playTwiceChoice = (playTwiceChoice || '').trim();
@@ -254,23 +279,53 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
   if (!found) return { success: false, error: 'That email address was not found in the league roster. Please check your email and try again.' };
 
   var ss = SpreadsheetApp.openById(SHEET_ID);
-  var ownMatch = _resolvePlayerOwnMatchTime(ss, req.matchDate, playerEmail, ownMatchTime, playerName);
-  if (ownMatch.needsMatchTime) {
-    return { success: false, needsMatchTime: true, dateStr: formatDate(req.matchDate) };
+  var myGroups = _getPlayerGroupsForDate(ss, req.matchDate, playerEmail);
+  var twoMatches = myGroups.length > 1;
+  var teammatesOf = function(g) {
+    return g.players.filter(function(p) { return p.email.toLowerCase() !== playerEmail; })
+      .map(function(p) { return p.name; });
+  };
+  var ownMatch;
+  if (twoMatches) {
+    // Any match without a time is asked about on its own, by group.
+    var answers = {};
+    try { answers = JSON.parse(ownGroupTimes || '{}'); } catch (e) {}
+    for (var g = 0; g < myGroups.length; g++) {
+      if (myGroups[g].time) continue;
+      var answer = (answers[myGroups[g].letter] || '').toString().trim();
+      if (answer === 'TBD') continue;
+      if (TIMES.indexOf(answer) === -1 && !_isOverflowTime(answer)) {
+        return { success: false, needsMatchTime: true, dateStr: formatDate(req.matchDate),
+          askGroupLetter: myGroups[g].letter, askTeammates: teammatesOf(myGroups[g]) };
+      }
+      _setMatchGroupTime(req.matchDate, myGroups[g].letter, answer,
+        'Ask match time (Volunteer to Sub / I CAN Sub)', playerName, playerEmail);
+      myGroups[g].time = answer;
+    }
+    ownMatch = { scheduled: true, matchTime: myGroups[0].time };
+  } else {
+    ownMatch = _resolvePlayerOwnMatchTime(ss, req.matchDate, playerEmail, ownMatchTime, playerName);
+    if (ownMatch.needsMatchTime) {
+      return { success: false, needsMatchTime: true, dateStr: formatDate(req.matchDate) };
+    }
   }
+  var ownTimes = (twoMatches ? myGroups.map(function(m) { return m.time; }) : [ownMatch.matchTime]).filter(Boolean);
+  var hasTbdMatch = twoMatches
+    ? myGroups.some(function(m) { return !m.time; })
+    : ownMatch.scheduled && !ownMatch.matchTime;
   // Volunteering from a TBD group is only open within two days of the match, the
   // same window the Volunteer to Sub calendar allows.
-  if (ownMatch.scheduled && !ownMatch.matchTime && _daysUntilMatch(req.matchDate) > 2) {
+  if (hasTbdMatch && _daysUntilMatch(req.matchDate) > 2) {
     return { success: false, error: 'You are already scheduled to play that day. With your match time still TBD, you can volunteer only within two days of the match.' };
   }
-  if (_isExactMatchConflict(ownMatch, req.matchTime)) {
+  if (ownTimes.some(function(t) { return _isExactMatchConflict({ matchTime: t }, req.matchTime); })) {
     return { success: false, error: 'You are already scheduled to play at ' + (TIME_LABELS[req.matchTime] || req.matchTime) + ' that day, so you can\'t sub for this request.' };
   }
 
-  // A request with no time yet offers all slots — except the one the player is
+  // A request with no time yet offers all slots — except any the player is
   // already playing, which they can never volunteer for.
   var offeredTimes = (req.matchTime ? [req.matchTime] : TIMES.slice())
-    .filter(function(t) { return t !== ownMatch.matchTime; });
+    .filter(function(t) { return ownTimes.indexOf(t) === -1; });
 
   // Scheduled to play at a different time (or Overflow) this same day — same as
   // the Volunteer to Sub screen, ask whether they want to play twice or have
@@ -279,13 +334,28 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
   // open sub request for their own match, exactly like _resolveScheduledConflict
   // does for the calendar screen.
   if (ownMatch.scheduled && !playTwiceChoice) {
-    return {
+    var label = function(t) { return TIME_LABELS[t] || t || 'TBD'; };
+    var ask = {
       success: false,
       needsPlayTwiceChoice: true,
-      ownMatchTimeLabel: TIME_LABELS[ownMatch.matchTime] || ownMatch.matchTime || 'TBD',
+      ownMatchTimeLabel: label(ownMatch.matchTime),
       volunteerTimeLabels: offeredTimes.map(function(t) { return TIME_LABELS[t] || t; }),
       dateStr: formatDate(req.matchDate)
     };
+    if (twoMatches) {
+      ask.ownMatches = myGroups.map(function(m) {
+        return { letter: m.letter, timeLabel: label(m.time), teammates: teammatesOf(m) };
+      });
+    }
+    return ask;
+  }
+  var chosenGroup = null;
+  if (twoMatches && playTwiceChoice === 'changeTimes') {
+    chosenGroup = myGroups.filter(function(m) { return m.letter === ownGroupLetter; })[0];
+    if (!chosenGroup) {
+      return { success: false, error: 'You are playing two matches that day. Refresh Rally and use I CAN Sub again to choose which one needs a sub.' };
+    }
+    ownMatch = { scheduled: true, matchTime: chosenGroup.time };
   }
   var ownRequestCreated = false;
   if (ownMatch.scheduled && playTwiceChoice === 'changeTimes') {
@@ -293,12 +363,14 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
       return r.email.toLowerCase() === playerEmail &&
         r.matchDate === req.matchDate &&
         r.matchTime === ownMatch.matchTime &&
+        // Two matches can share a time (both TBD), so tell them apart by group
+        (!chosenGroup || r.groupLetter === chosenGroup.letter) &&
         r.status === 'open';
     };
     var requestFailure = '';
     try {
       if (!requests.some(isOwnRequest)) {
-        var groupRow = _findMatchGroupRow(ss, req.matchDate, [playerEmail]);
+        var groupRow = chosenGroup || _findMatchGroupRow(ss, req.matchDate, [playerEmail]);
         if (!groupRow) throw new Error('Your match group could not be found.');
         var partners = (groupRow.players || []).filter(function(p) {
           return p.email && p.email.toLowerCase() !== playerEmail && p.name;
@@ -1994,7 +2066,8 @@ function doGet(e) {
     else if (action === 'sendIdentityChangeCode')   result = sendIdentityChangeCode(e.parameter);
     else if (action === 'verifyIdentityChangeCode') result = verifyIdentityChangeCode(e.parameter);
     else if (action === 'volunteerFromEmailSubmit') result = processVolunteerFromEmail(
-      e.parameter.requestId, e.parameter.playerEmail, e.parameter.ownMatchTime, e.parameter.playTwiceChoice);
+      e.parameter.requestId, e.parameter.playerEmail, e.parameter.ownMatchTime, e.parameter.playTwiceChoice,
+      e.parameter.ownGroupTimes, e.parameter.ownGroupLetter);
     else if (action === 'debugAdmin')              result = debugAdmin(e.parameter);
     else if (action === 'getCoordinatorRatings')   result = getCoordinatorRatings(e.parameter);
     else if (action === 'getCoordinatorRankings')  result = getCoordinatorRankings(e.parameter);
