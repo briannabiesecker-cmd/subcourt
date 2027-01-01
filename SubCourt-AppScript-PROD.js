@@ -2022,11 +2022,11 @@ function runAutoDispatch() {
 // ──────────────────────────────────────────────────
 // Names ending in "_" cannot be called from a web page with google.script.run.
 
-// Calls that read or change player ratings (or return the email service key).
+// Calls that read or change player ratings, or return the email service key.
 var ADMIN_ONLY_ACTIONS = [
   'getPlayersWithRatings', 'getPlayerProfilesPageData', 'getCoordinatorRatings', 'getCoordinatorRankings',
   'saveCoordinatorRatings', 'saveCoordinatorRankings', 'recalculateAnitaRatings', 'generateSchedule',
-  'runMatch', 'debugMatch', 'debugAdmin', 'getAdminConfigTables'
+  'runMatch', 'debugMatch', 'debugAdmin', 'getAdminConfigTables', 'getDispatchPageData'
 ];
 var ADMIN_SESSION_MS      = 12 * 60 * 60 * 1000;
 var ADMIN_SESSION_PREFIX  = 'admin_session_';

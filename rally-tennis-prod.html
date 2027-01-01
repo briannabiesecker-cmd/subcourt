@@ -2412,7 +2412,7 @@ async function apiPostWithRetry(payload, retries = 1, delayMs = 1000, timeoutMs 
 const ADMIN_ACTIONS = new Set([
   'getPlayersWithRatings', 'getPlayerProfilesPageData', 'getCoordinatorRatings', 'getCoordinatorRankings',
   'saveCoordinatorRatings', 'saveCoordinatorRankings', 'recalculateAnitaRatings', 'generateSchedule',
-  'runMatch', 'debugMatch', 'debugAdmin', 'getAdminConfigTables', 'updatePlayer'
+  'runMatch', 'debugMatch', 'debugAdmin', 'getAdminConfigTables', 'getDispatchPageData', 'updatePlayer'
 ]);
 function getAdminToken() { return sessionStorage.getItem('adminToken') || ''; }
 function adminSessionEnded(message) {
