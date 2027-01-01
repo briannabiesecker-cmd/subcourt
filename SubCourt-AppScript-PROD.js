@@ -4734,6 +4734,7 @@ function runMatch(params) {
   // Every player already scheduled to play (MatchGroups) on matchDate, mapped to
   // their own match time — computed once and reused for every volunteer below.
   const playingElsewhere = _getPlayerMatchTimesForDate(ss, matchDate);
+  const reqTeammates = (req.groupPlayers || []).map(p => (p.email || '').toLowerCase());
 
   // Set when a volunteer otherwise available for this exact date+time gets
   // excluded specifically for that reason — lets the caller log a more useful
@@ -4788,10 +4789,13 @@ function runMatch(params) {
         return false;
       }
 
-      // Own match is Overflow — no confirmed court time yet, so it isn't a real
-      // conflict and nothing further applies.
-      if (theirTime !== 'Overflow') {
-        // Scheduled at a different (or still-unknown) time this same day.
+      // The request's own teammates are already in that match.
+      if (reqTeammates.indexOf(emailLower) !== -1) { anyAlreadyScheduled = true; return false; }
+
+      // Only a match at one of the four times restricts them. A TBD or Overflow
+      // group has no court time yet, so nothing further applies.
+      if (TIMES.includes(theirTime)) {
+        // Scheduled at a different time this same day.
         // Whether they can be assigned depends on their own open sub request
         // (if any) and this dispatch run's Expand Volunteers setting.
         const ownOpenRequest = requests.find(r =>
