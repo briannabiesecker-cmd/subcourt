@@ -209,6 +209,8 @@ function _resolvePlayerOwnMatchTime(ss, matchDate, playerEmail, ownMatchTime, pl
   if (theirTime) return { scheduled: true, matchTime: theirTime };
 
   ownMatchTime = (ownMatchTime || '').toString().trim();
+  // TBD is an answer in its own right: nothing to save, and no time to conflict with.
+  if (ownMatchTime === 'TBD') return { scheduled: true, matchTime: '' };
   if (!ownMatchTime || (TIMES.indexOf(ownMatchTime) === -1 && !_isOverflowTime(ownMatchTime))) {
     return { scheduled: true, matchTime: '', needsMatchTime: true };
   }
@@ -256,6 +258,11 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
   if (ownMatch.needsMatchTime) {
     return { success: false, needsMatchTime: true, dateStr: formatDate(req.matchDate) };
   }
+  // Volunteering from a TBD group is only open within two days of the match, the
+  // same window the Volunteer to Sub calendar allows.
+  if (ownMatch.scheduled && !ownMatch.matchTime && _daysUntilMatch(req.matchDate) > 2) {
+    return { success: false, error: 'You are already scheduled to play that day. With your match time still TBD, you can volunteer only within two days of the match.' };
+  }
   if (_isExactMatchConflict(ownMatch, req.matchTime)) {
     return { success: false, error: 'You are already scheduled to play at ' + (TIME_LABELS[req.matchTime] || req.matchTime) + ' that day, so you can\'t sub for this request.' };
   }
@@ -275,7 +282,7 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
     return {
       success: false,
       needsPlayTwiceChoice: true,
-      ownMatchTimeLabel: TIME_LABELS[ownMatch.matchTime] || ownMatch.matchTime,
+      ownMatchTimeLabel: TIME_LABELS[ownMatch.matchTime] || ownMatch.matchTime || 'TBD',
       volunteerTimeLabels: offeredTimes.map(function(t) { return TIME_LABELS[t] || t; }),
       dateStr: formatDate(req.matchDate)
     };
@@ -315,7 +322,7 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
       } else {
         return {
           success: false,
-          error: 'Rally could not save a sub request for your ' + (TIME_LABELS[ownMatch.matchTime] || ownMatch.matchTime) +
+          error: 'Rally could not save a sub request for your ' + (TIME_LABELS[ownMatch.matchTime] || ownMatch.matchTime || 'TBD') +
             ' match (' + requestFailure.replace(/\.$/, '') + '). No volunteer record was created. Check the Request a Sub page, then try again.'
         };
       }
@@ -340,7 +347,7 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
     shortDateStr: formatDateShort(req.matchDate), timeStr: TIME_LABELS[req.matchTime] || req.matchTime || '',
     alreadyFilled: alreadyFilled, filledNote: filledNote,
     ownRequestCreated: ownRequestCreated,
-    ownRequestTimeStr: ownRequestCreated ? (TIME_LABELS[ownMatch.matchTime] || ownMatch.matchTime) : ''
+    ownRequestTimeStr: ownRequestCreated ? (TIME_LABELS[ownMatch.matchTime] || ownMatch.matchTime || 'TBD') : ''
   };
 }
 
@@ -384,7 +391,7 @@ function handleVolunteerFromEmail(e) {
     // Mirrors the Volunteer to Sub screen's conflict handling: if the player is
     // scheduled to play that day with no match time recorded yet,
     // processVolunteerFromEmail comes back with needsMatchTime and this page
-    // collects it before resubmitting (TBD stops here — no record yet). Once
+    // collects it (TBD is a valid answer) before resubmitting. Once
     // the time is known, an exact conflict is blocked outright; scheduled at a
     // different time (or Overflow) instead comes back with needsPlayTwiceChoice,
     // prompting the player the same "play twice or change times" question the
@@ -411,8 +418,10 @@ function handleVolunteerFromEmail(e) {
       '<script>' +
         'var RID=\'' + reqIdJs + '\';' +
         'var EM=null;' +
+        'var MT=\'\';' +
         'var TIME_OPTS=\'' + timeOptionsHtml + '\';' +
         'function submitVol(mt,choice){' +
+          'if(mt){MT=mt;}' +
           'var btns=document.getElementById(\'btns\');' +
           'if(btns){btns.style.display=\'none\';document.getElementById(\'msg\').style.display=\'block\';}' +
           'google.script.run' +
@@ -452,7 +461,7 @@ function handleVolunteerFromEmail(e) {
               'if(b){b.style.display=\'flex\';document.getElementById(\'msg\').style.display=\'none\';}' +
               'alert(\'Something went wrong. Please try again.\');' +
             '})' +
-            '.processVolunteerFromEmail(RID,EM,mt||\'\',choice||\'\');' +
+            '.processVolunteerFromEmail(RID,EM,MT,choice||\'\');' +
         '}' +
         'function showPlayTwicePrompt(ds,timeLabel){' +
           'document.getElementById(\'pg\').innerHTML=' +
@@ -487,10 +496,6 @@ function handleVolunteerFromEmail(e) {
               'var em2=document.getElementById(\'errmsg2\');' +
               'em2.textContent=\'Please select a time.\';' +
               'em2.style.display=\'block\';' +
-              'return;' +
-            '}' +
-            'if(sel===\'TBD\'){' +
-              'document.getElementById(\'pg\').innerHTML=\'<p>Your match time has not been set yet. Wait until Chelsea sets it, then come back and volunteer for that day.</p>\';' +
               'return;' +
             '}' +
             'document.getElementById(\'pg\').innerHTML=\'<p style="color:#6b7280;">Processing…</p>\';' +

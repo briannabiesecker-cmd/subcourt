@@ -2658,6 +2658,7 @@ function cancelIdentityVerify() {
 // logic the standalone email-confirmation page uses.
 let volFromEmailReq    = null; // the request {id, matchDate, matchTime, ...} being confirmed
 let volFromEmailPlayer = null; // {name, email} confirming it
+let volFromEmailOwnTime = '';  // their answer to "what time are you playing?" (TBD isn't saved, so it's re-sent)
 
 async function maybeHandleVolFromEmailDeepLink() {
   if (!pendingVolFromEmailRequestId) return;
@@ -2687,6 +2688,7 @@ async function maybeHandleVolFromEmailDeepLink() {
 function openVolFromEmailConfirm(req, player) {
   volFromEmailReq    = req;
   volFromEmailPlayer = player;
+  volFromEmailOwnTime = '';
   renderVolFromEmailStep('confirm');
   document.getElementById('vol-fromemail-modal').style.display = 'flex';
 }
@@ -2731,13 +2733,6 @@ function renderVolFromEmailStep(step, data) {
       '<div style="display:flex;gap:10px;justify-content:flex-end;">' +
         '<button class="btn btn-secondary" onclick="closeVolFromEmailModal()" style="font-size:15px;padding:10px 20px;">Cancel</button>' +
         '<button class="btn btn-primary" onclick="submitVolFromEmailMatchTime()" style="font-size:15px;padding:10px 24px;">Continue</button>' +
-      '</div>';
-  } else if (step === 'tbdWait') {
-    body.innerHTML =
-      '<div style="font-size:15px;color:var(--ink);line-height:1.6;margin-bottom:20px;">Your match time for ' + dateStr +
-        ' hasn\'t been set yet. Wait until Chelsea sets it, then come back and submit your availability for that day.</div>' +
-      '<div style="display:flex;justify-content:flex-end;">' +
-        '<button class="btn btn-primary" onclick="closeVolFromEmailModal()" style="font-size:15px;padding:10px 24px;">OK</button>' +
       '</div>';
   } else if (step === 'processing') {
     body.innerHTML =
@@ -2795,7 +2790,7 @@ async function submitVolFromEmail(playTwiceChoice) {
       action: 'volunteerFromEmailSubmit',
       requestId: volFromEmailReq.id,
       playerEmail: volFromEmailPlayer.email,
-      ownMatchTime: '',
+      ownMatchTime: volFromEmailOwnTime,
       playTwiceChoice: playTwiceChoice || ''
     });
     handleVolFromEmailResult(result);
@@ -2818,8 +2813,7 @@ async function submitVolFromEmailMatchTime() {
     showAlert('vfe-alert', 'error', 'Please select a time.');
     return;
   }
-  // Same as the calendar: no volunteer record until the match time is known.
-  if (sel === 'TBD') { renderVolFromEmailStep('tbdWait'); return; }
+  volFromEmailOwnTime = sel;
   try {
     const result = await apiPost({
       action: 'volunteerFromEmailSubmit',
@@ -4006,12 +4000,10 @@ async function submitVolunteer() {
     // volunteering is still allowed) need the schedule-conflict flow resolved first
     // — it can strip their own match time out of the entry, so re-read the (possibly
     // reduced) selections afterward rather than the pre-conflict `times`. If the
-    // match time itself is still unknown, this is also where that gets asked (with
-    // a TBD option) — choosing TBD means leave this date's volunteer record
-    // completely untouched (no create, no update, no delete) rather than guessing.
+    // match time itself is still unknown, this is also where that gets asked; TBD
+    // is a valid answer and they can still volunteer.
     // Every question is asked before anything is written, so Cancel / No leaves
     // no records behind.
-    const tbdSkippedDates = new Set();
     const ownTimeOnly = [];
     const ownSubRequests = [];
     for (const [date, times] of entries) {
@@ -4025,7 +4017,6 @@ async function submitVolunteer() {
         showAlert('vol-alert', 'info', 'Nothing was submitted.');
         return;
       }
-      if (resolved.action === 'tbd') { tbdSkippedDates.add(date); continue; }
       volSelections[date] = resolved.times;
       if (resolved.action === 'ownTimeOnly') ownTimeOnly.push({ date, matchTime: resolved.matchTime });
       if (resolved.action === 'changeTimes') ownSubRequests.push({ date, matchTime: resolved.matchTime, group: resolved.group });
@@ -4040,21 +4031,19 @@ async function submitVolunteer() {
         setBtns('Submit availability', false, false);
         showAlert('vol-alert', 'error', 'Nothing was submitted.');
         showWarningModal(
-          `Rally could not save a sub request for your ${TIME_LABELS[r.matchTime] || r.matchTime} match on ${formatDate(r.date)} (${e.message.replace(/\.$/, '')}). ` +
+          `Rally could not save a sub request for your ${TIME_LABELS[r.matchTime] || r.matchTime || 'TBD'} match on ${formatDate(r.date)} (${e.message.replace(/\.$/, '')}). ` +
           `No volunteer record was created. Check the Request a Sub page, then try again.`
         );
         return;
       }
     }
     const finalEntries = entries
-      .filter(([date]) => !tbdSkippedDates.has(date))
       .map(([date]) => [date, volSelections[date]])
       .filter(([, v]) => v && v.length > 0);
     // A date whose only selected time was the player's own match time now has no
     // times left — if it had an existing pending record, that record should be
     // removed rather than left stale, same as if the player had cleared it by hand.
     entries.forEach(([date]) => {
-      if (tbdSkippedDates.has(date)) return;
       if (finalEntries.some(([d]) => d === date)) return;
       const ex = myVolunteerMap[date];
       if (ex && ex.status === 'pending' && !toDelete.some(([d]) => d === date)) toDelete.push([date, ex]);
@@ -4084,18 +4073,12 @@ async function submitVolunteer() {
     // A vol-alert message here gets raced by the refresh below: loadMySubmissions
     // overwrites vol-alert with its own loading spinner as soon as it starts,
     // which can happen before this message ever paints if the refresh resolves
-    // fast (e.g. served from cache). The TBD case is real instructional info the
-    // player needs to actually see, so it goes in a modal they must dismiss
+    // fast (e.g. served from cache). This is real instructional info the player
+    // needs to actually see, so it goes in a modal they must dismiss
     // instead — that's unaffected by whatever vol-alert does in the background.
     const notices = ownTimeOnly.map(({ date, matchTime }) =>
       `You are already scheduled to play at ${TIME_LABELS[matchTime] || matchTime} on ${formatDate(date)}, so you can't volunteer for that time.`
     );
-    if (tbdSkippedDates.size) {
-      const label = [...tbdSkippedDates].map(d => formatDate(d)).join(', ');
-      notices.push(
-        `Your match time for ${label} hasn't been set yet. Wait until Chelsea sets it, then come back and submit your availability for that day.`
-      );
-    }
     if (notices.length) showWarningModal(notices.join(' '));
     if (savedCount || toDelete.length) {
       const msg = toDelete.length && !finalEntries.length
@@ -4890,8 +4873,11 @@ function joinTimeLabels(labels) {
 // confirm. Returns 'playTwice' or 'changeTimes', or null for Cancel / No — on
 // null the caller must not create any volunteer or sub request record.
 async function askPlayTwiceOrChangeTimes(dateLabel, ownLabel, volLabels) {
+  const situation = ownLabel === 'TBD'
+    ? `You are scheduled to play on ${dateLabel} and your match time is still TBD.`
+    : `You are scheduled to play at ${ownLabel} on ${dateLabel}.`;
   const choice = await askChoiceModal(
-    `You are scheduled to play at ${ownLabel} on ${dateLabel}. Do you want to play twice or change times?`,
+    `${situation} Do you want to play twice or change times?`,
     [['playTwice', 'Play Twice'], ['changeTimes', 'Change Times'], ['cancel', 'Cancel']]
   );
   if (choice === 'cancel') return null;
@@ -4907,9 +4893,9 @@ async function askPlayTwiceOrChangeTimes(dateLabel, ownLabel, volLabels) {
 // volunteering for (only reachable in the 2-day warn window, where volunteering
 // is still allowed alongside their own match). If the match time is still
 // unknown, asks for it now — offering TBD, since the player may genuinely not
-// know it yet — rather than at page load (see warnScheduledDateRow). Returns
-// { action, times, matchTime, group }, where action is:
-//   'tbd'         leave this date's volunteer record untouched
+// know it yet — rather than at page load (see warnScheduledDateRow). TBD saves
+// no time, leaves every picked time available, and comes back as matchTime ''.
+// Returns { action, times, matchTime, group }, where action is:
 //   'ownTimeOnly' the only time picked is their own match time — nothing to volunteer for
 //   'cancel'      they clicked Cancel or No — submit nothing at all
 //   'playTwice' / 'changeTimes'  confirmed; `times` excludes their own match time
@@ -4921,17 +4907,16 @@ async function _resolveScheduledConflict(date, times, email, name) {
   let matchTime = scheduledMatchTime[date];
   if (!matchTime) {
     const chosen = await askVolMatchTimeModal(formatDate(date));
-    if (chosen === 'TBD') return { action: 'tbd' };
-    matchTime = chosen;
+    matchTime = chosen === 'TBD' ? '' : chosen;
     scheduledMatchTime[date] = matchTime;
-    try {
+    if (matchTime) try {
       const result = await apiPost({
         action: 'updateMatchGroupTime', matchDate: date, groupLetter: group.letter, matchTime,
         source: 'Ask match time (Volunteer to Sub)', playerName: name, playerEmail: email
       });
       if (result.success) group.time = matchTime;
     } catch(e) {}
-    if (!isOverflowTime(matchTime)) {
+    if (matchTime && !isOverflowTime(matchTime)) {
       const chip = document.getElementById('chip-' + date + '-' + matchTime);
       if (chip) { chip.disabled = true; chip.style.cursor = 'not-allowed'; chip.onclick = null; }
       const picked = volSelections[date] || [];
@@ -4947,7 +4932,7 @@ async function _resolveScheduledConflict(date, times, email, name) {
 
   const choice = await askPlayTwiceOrChangeTimes(
     formatDate(date),
-    TIME_LABELS[matchTime] || matchTime,
+    TIME_LABELS[matchTime] || matchTime || 'TBD',
     [...remainingTimes].sort().map(t => TIME_LABELS[t] || t)
   );
   if (!choice) return { action: 'cancel' };
