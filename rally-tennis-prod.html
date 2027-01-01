@@ -162,6 +162,7 @@
 
   /* Choice modal — equally weighted buttons on one row, so none reads as the default */
   #choice-modal { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.55); z-index:10000; align-items:center; justify-content:center; padding:16px; }
+  .choice-modal-warning { font-size:15px; line-height:1.5; color:var(--ink); background:#FFF4D6; border-left:4px solid #B8910A; border-radius:8px; padding:10px 12px; margin:-0.5rem 0 1.25rem; }
   .choice-modal-btns { display:flex; flex-wrap:nowrap; gap:8px; }
   .choice-modal-btns button { flex:1 1 0; min-width:0; min-height:52px; padding:10px 4px; font-size:15px; font-weight:600; border-radius:12px; border:1.5px solid var(--court); background:white; color:var(--court); cursor:pointer; }
 
@@ -4840,10 +4841,13 @@ function askVolMatchTimeModal(dateLabel) {
 // Shows a message with a row of equally weighted buttons and resolves with the
 // clicked one's value. There is deliberately no default: nothing is focused and
 // clicking the backdrop does nothing, so the player has to pick a button.
-function askChoiceModal(msg, choices) {
+function askChoiceModal(msg, choices, warning) {
   return new Promise(resolve => {
     const modal = document.getElementById('choice-modal');
     document.getElementById('choice-modal-msg').textContent = msg;
+    const note = document.getElementById('choice-modal-warning');
+    note.textContent = warning || '';
+    note.style.display = warning ? '' : 'none';
     const row = document.getElementById('choice-modal-btns');
     row.innerHTML = '';
     choices.forEach(([value, label]) => {
@@ -4885,7 +4889,15 @@ async function askPlayTwiceOrChangeTimes(dateLabel, ownLabel, volLabels) {
   const msg = choice === 'playTwice'
     ? `You would like to keep your current match at ${ownLabel} and also Volunteer to Sub at ${vol}.  Is this correct?`
     : `You would like to Request a Sub for your current match at ${ownLabel} and Volunteer to Sub at ${vol}.  Is this correct?`;
-  const answer = await askChoiceModal(msg, [['yes', 'Yes'], ['no', 'No']]);
+  // With no court time yet, Rally can't rule out a clash with whatever they're
+  // assigned to sub, so they're told it's theirs to sort out before they agree.
+  let warning = '';
+  if (ownLabel === 'TBD' || ownLabel === 'Overflow') {
+    warning = choice === 'playTwice'
+      ? "Please note: your group doesn't have a court time yet. If it gets a court at the same time you are assigned to sub, you are responsible for resolving the double booking."
+      : "Please note: your group doesn't have a court time yet, and you may be assigned to sub before a sub is found for your own match. If this leaves you double booked, you are responsible for resolving it.";
+  }
+  const answer = await askChoiceModal(msg, [['yes', 'Yes'], ['no', 'No']], warning);
   return answer === 'yes' ? choice : null;
 }
 
@@ -7356,6 +7368,7 @@ function applyAvailConfigToHomeCard(config) {
 <div id="choice-modal" role="dialog" aria-modal="true" aria-labelledby="choice-modal-msg">
   <div class="confirm-modal-box">
     <div id="choice-modal-msg" class="confirm-modal-msg"></div>
+    <div id="choice-modal-warning" class="choice-modal-warning" style="display:none;"></div>
     <div id="choice-modal-btns" class="choice-modal-btns"></div>
   </div>
 </div>

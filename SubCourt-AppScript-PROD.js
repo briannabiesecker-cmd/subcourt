@@ -467,6 +467,7 @@ function handleVolunteerFromEmail(e) {
           'document.getElementById(\'pg\').innerHTML=' +
             '\'<h2 style="color:#1a5c3a;font-size:22px;margin-bottom:8px;">Do you want to play twice or change times?</h2>\'+' +
             '\'<p style="margin-bottom:16px;">You are scheduled to play at \'+timeLabel+\' on \'+ds+\'.</p>\'+' +
+            '((timeLabel===\'TBD\'||timeLabel===\'Overflow\')?\'<p style="margin-bottom:16px;background:#FFF4D6;border-left:4px solid #B8910A;padding:10px 12px;">Please note: your group does not have a court time yet. If you end up double booked, you are responsible for resolving it.</p>\':\'\')+' +
             '\'<div style="display:flex;gap:12px;">\'+' +
               '\'<button id="btnPT" style="flex:1;padding:14px;background:#1a5c3a;color:#fff;border:none;border-radius:4px;font-size:16px;font-weight:bold;cursor:pointer;">Play twice</button>\'+' +
               '\'<button id="btnCT" style="flex:1;padding:14px;background:#e5e7eb;color:#374151;border:none;border-radius:4px;font-size:16px;font-weight:bold;cursor:pointer;">Change times</button>\'+' +
