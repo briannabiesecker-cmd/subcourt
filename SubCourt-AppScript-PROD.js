@@ -278,6 +278,8 @@ function processVolunteerFromEmail(requestId, playerEmail, ownMatchTime, playTwi
   }
   if (!found) return { success: false, error: 'That email address was not found in the league roster. Please check your email and try again.' };
 
+  if (_isTomorrowClosed(req.matchDate)) return { success: false, error: TOMORROW_CLOSED_MSG };
+
   var ss = SpreadsheetApp.openById(SHEET_ID);
   var myGroups = _getPlayerGroupsForDate(ss, req.matchDate, playerEmail);
   var twoMatches = myGroups.length > 1;
@@ -457,6 +459,8 @@ function handleVolunteerFromEmail(e) {
       '<p style="color:#6b7280;font-size:13px;margin-top:24px;">MWF Tennis League</p>'
     );
   }
+
+  if (_isTomorrowClosed(req.matchDate)) return wrap('<p>' + TOMORROW_CLOSED_MSG + '</p>');
 
   if (!playerEmail) {
     // BCC path — confirmation page; uses google.script.run so no navigation needed.
@@ -2038,6 +2042,8 @@ function doGet(e) {
       // Public endpoint — never leak the Brevo API key to callers.
       result = Object.assign({}, getConfig());
       delete result.brevoApiKey;
+      // Worked out on each call — the rest of the config may be cached.
+      result.tomorrowClosed = !_hasRemainingPreMatchDayDispatchToday(result);
     }
     else if (action === 'submitRequest')   result = submitRequest(e.parameter);
     else if (action === 'submitVolunteer') result = submitVolunteer(e.parameter);
@@ -2622,6 +2628,7 @@ function submitRequest(params) {
   }
   params.name  = player.name;
   params.email = player.email;
+  if (_isTomorrowClosed(params.matchDate)) return { success: false, error: TOMORROW_CLOSED_MSG };
 
   const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(TABS.requests);
   var groupPlayersArr = [];
@@ -2794,6 +2801,7 @@ function submitVolunteer(params) {
 
   const sheet   = SpreadsheetApp.openById(SHEET_ID).getSheetByName(TABS.volunteers);
   const entries = JSON.parse(params.entries);
+  if (entries.some(entry => _isTomorrowClosed(entry.date))) return { success: false, error: TOMORROW_CLOSED_MSG };
   entries.forEach(entry => {
     var upsertResult = upsertVolunteerTimes(sheet, params.name, params.email, entry.date, entry.times);
     if (upsertResult.created) {
@@ -2841,6 +2849,10 @@ function submitVolunteer(params) {
 function updateVolunteer(params) {
   const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(TABS.volunteers);
   const times = JSON.parse(params.times); // e.g. ["08:00","09:30"]
+  const existing = getVolunteers().find(v => v.rowIndex === parseInt(params.rowIndex));
+  if (existing && _isTomorrowClosed(existing.date) && times.some(t => existing.times.indexOf(t) === -1)) {
+    return { success: false, error: TOMORROW_CLOSED_MSG };
+  }
   const encoded = times.map(t => t.replace(':', '_')).join(','); // 08_00,09_30
   const cell = sheet.getRange(parseInt(params.rowIndex), 6);
   cell.setNumberFormat('@');
@@ -6122,6 +6134,14 @@ function getDateStr(daysFromToday) {
   var d = new Date();
   d.setDate(d.getDate() + daysFromToday);
   return formatSheetDate(d);
+}
+
+// Once today has no Dispatch run left to act on it, players can no longer ask for
+// a sub or volunteer for tomorrow.
+const TOMORROW_CLOSED_MSG = 'There are no more Dispatch runs today, so you can no longer use Rally to request a sub or volunteer to sub for tomorrow. Please use phone or email to arrange it directly.';
+
+function _isTomorrowClosed(matchDate) {
+  return (matchDate || '').toString() === getDateStr(1) && !_hasRemainingPreMatchDayDispatchToday(getConfig());
 }
 
 function getOpenRequestsForDate(targetDate) {

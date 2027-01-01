@@ -2254,13 +2254,16 @@ function isTomorrowRequestDate(dateStr) {
   return Math.round((target - today) / 86400000) === 1;
 }
 
-// Fetches a fresh (uncached) Config read, since remainingPreMatchRunsToday changes
-// hour by hour and getAppConfig()'s cache is intentionally never invalidated.
+const TOMORROW_CLOSED_MSG = 'There are no more Dispatch runs today, so you can no longer use Rally to request a sub or volunteer to sub for tomorrow. Please use phone or email to arrange it directly.';
+
+// Fetches a fresh (uncached) Config read, since tomorrowClosed changes through the
+// day and getAppConfig()'s cache is intentionally never invalidated. The server
+// enforces the same rule.
 async function isTooLateForTomorrow(matchDate) {
   if (!isTomorrowRequestDate(matchDate)) return false;
   try {
     const config = await apiGetWithParams({ action: 'getConfig' });
-    return (config.remainingPreMatchRunsToday || 0) <= 0;
+    return !!config.tomorrowClosed;
   } catch(e) {
     return false; // fail open — a config-fetch hiccup shouldn't block a real submission
   }
@@ -3150,7 +3153,7 @@ async function submitRequest() {
 
   try {
     if (await isTooLateForTomorrow(matchDate)) {
-      showWarningModal("Today's last dispatch run for tomorrow's matches has already passed, so Rally can no longer automatically look for a sub in time. Consider using phone or email to find a sub.");
+      showWarningModal(TOMORROW_CLOSED_MSG);
       return;
     }
 
@@ -3465,7 +3468,7 @@ async function onReqScheduleCheck(checkbox, key) {
   if (await isTooLateForTomorrow(slot.matchDate)) {
     checkbox.disabled = false;
     showWarningModal(
-      "Today's last dispatch run for tomorrow's matches has already passed, so Rally can no longer automatically look for a sub in time. Consider using phone or email to find a sub.",
+      TOMORROW_CLOSED_MSG,
       () => { checkbox.checked = false; }
     );
     return;
@@ -3519,7 +3522,7 @@ async function onReqScheduleTimeSelect(select, key) {
 
   if (await isTooLateForTomorrow(slot.matchDate)) {
     showWarningModal(
-      "Today's last dispatch run for tomorrow's matches has already passed, so Rally can no longer automatically look for a sub in time. Consider using phone or email to find a sub.",
+      TOMORROW_CLOSED_MSG,
       () => { select.value = ''; select.disabled = false; }
     );
     return;
@@ -3985,7 +3988,7 @@ async function submitVolunteer() {
     return;
   }
 
-  const entries = Object.entries(volSelections).filter(([,v]) => v.length > 0);
+  let entries = Object.entries(volSelections).filter(([,v]) => v.length > 0);
 
   // Find pending records where the player removed all times → delete those rows
   const toDelete = Object.entries(myVolunteerMap).filter(([date, ex]) =>
@@ -4013,6 +4016,23 @@ async function submitVolunteer() {
   let subRequestSaved = false;
 
   try {
+    // Once tomorrow is closed nothing can be added for it. Its record is left as it
+    // is, other dates are saved as usual, and taking times away still works.
+    let closedNotice = '';
+    const addition = entries.find(([date, times]) =>
+      isTomorrowRequestDate(date) && times.some(t => !(myVolunteerMap[date]?.times || []).includes(t))
+    );
+    if (addition && await isTooLateForTomorrow(addition[0])) {
+      closedNotice = TOMORROW_CLOSED_MSG;
+      entries = entries.filter(([date]) => date !== addition[0]);
+      if (!entries.length && !toDelete.length) {
+        setBtns('Submit availability', false, false);
+        showAlert('vol-alert', 'info', 'Nothing was submitted.');
+        showWarningModal(closedNotice);
+        return;
+      }
+    }
+
     // Dates the player is already scheduled to play (the 2-day warn window, where
     // volunteering is still allowed) need the schedule-conflict flow resolved first
     // — it can strip their own match time out of the entry, so re-read the (possibly
@@ -4096,6 +4116,7 @@ async function submitVolunteer() {
     const notices = ownTimeOnly.map(({ date, timeLabel }) =>
       `You are already scheduled to play at ${timeLabel} on ${formatDate(date)}, so you can't volunteer for that time.`
     );
+    if (closedNotice) notices.unshift(closedNotice);
     if (notices.length) showWarningModal(notices.join(' '));
     if (savedCount || toDelete.length) {
       const msg = toDelete.length && !finalEntries.length
