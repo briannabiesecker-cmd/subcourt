@@ -4849,6 +4849,8 @@ async function confirmSub(requestId, subEmail, subName, volunteerRowIndex) {
       requestorEmail:    req.email,
       matchDate:         req.matchDate,
       matchTime:         req.matchTime,
+      // Says which group to change when the requester plays twice that day.
+      groupLetter:       req.groupLetter || '',
       volunteerRowIndex: volunteerRowIndex || null,
       groupPlayers:      req.groupPlayers || []
     });
