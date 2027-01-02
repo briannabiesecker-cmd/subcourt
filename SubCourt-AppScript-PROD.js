@@ -2207,6 +2207,7 @@ function doGet(e) {
         const hasTBDTime      = !matchTime;
         const effectiveTime   = (matchTime || '08:00').trim();
         const { phase: _phase, skillWindow } = getDispatchPhase(req, config);
+        const ratingRange     = _getSubRatingRange(req, reqRating, players, skillWindow);
         const lastMinute      = _phase === 'last-minute';
         const requireAllTimes = hasTBDTime || _phase === 'pre-schedule';
         const reqHasNo8am = [req.email].concat((req.groupPlayers || []).map(p => p.email)).filter(Boolean)
@@ -2224,7 +2225,7 @@ function doGet(e) {
                                  : volTimes.includes(effectiveTime);
           const skillOk      = (() => {
             const p = players.find(p => p.email.toLowerCase() === v.email.toLowerCase());
-            return p ? Math.abs(p.rating - reqRating) <= skillWindow : false;
+            return p ? _isInRatingRange(p.rating, ratingRange) : false;
           })();
           const no8amOk      = (() => {
             const p = players.find(p => p.email.toLowerCase() === v.email.toLowerCase());
@@ -2255,6 +2256,7 @@ function doGet(e) {
           req: { id: req.id, matchDate, matchTime, email: req.email },
           lastMinute, requireAllTimes, reqHasNo8am,
           skillWindow: skillWindow,
+          ratingRange: ratingRange,
           trace
         };
       }
@@ -4912,6 +4914,7 @@ function runMatch(params) {
   const hasTBDTime      = !matchTime;
   const effectiveTime   = (matchTime || '08:00').trim();
   const { phase, skillWindow } = getDispatchPhase(req, config);
+  const ratingRange     = _getSubRatingRange(req, reqRating, players, skillWindow);
   const lastMinute      = phase === 'last-minute';
   const requireAllTimes = hasTBDTime || phase === 'pre-schedule';
   // If the request's own group already includes a No8am player, this match was never
@@ -4950,7 +4953,7 @@ function runMatch(params) {
     // Look up player record for rating and no8am flag
     const vol = players.find(p => p.email.toLowerCase() === v.email.toLowerCase());
     if (!vol) return false;
-    if (Math.abs(vol.rating - reqRating) > skillWindow) { anyOutOfRange = true; return false; }
+    if (!_isInRatingRange(vol.rating, ratingRange)) { anyOutOfRange = true; return false; }
     // No8am volunteers must never be matched to a confirmed 8am slot. A TBD request
     // defaults to effectiveTime '08:00' too (it could turn out to be 8am) — unless the
     // request's own group already includes a No8am player, which rules that out.
@@ -5040,7 +5043,7 @@ function runMatch(params) {
   // Enrich with rating diff
   candidates = candidates.map(c => {
     const p = players.find(p => p.email === c.email.toLowerCase());
-    const ratingDiff = p ? Math.abs(p.rating - reqRating) : 99;
+    const ratingDiff = p ? Math.abs(p.rating - ratingRange.target) : 99;
     return {
       ...c,
       ratingDiff,
@@ -5081,6 +5084,7 @@ function runMatch(params) {
   return {
     candidates: candidates.slice(0, 5),
     skillWindow: skillWindow,
+    ratingRange: ratingRange,
     requireAllTimes,
     phase,
     noCandidateReason,
@@ -7213,6 +7217,45 @@ function getDispatchPhase(req, config) {
   if (diffHrs <= (config.urgentThresholdHrs       || 48)) return { phase: 'urgent',        skillWindow: config.skillWindowUrgent  || 2.0 };
   if (diffHrs <= (config.preScheduleThresholdHrs  || 72)) return { phase: 'post-schedule', skillWindow: config.skillWindowMid     || 1.0 };
   return { phase: 'pre-schedule', skillWindow: config.skillWindowFarOut || 0.5 };
+}
+
+// A requester more than OUTLIER_GAP from the average of the other players in
+// their group is treated as an outlier: Dispatch aims no further than
+// TARGET_LIMIT from that average, and halves the window on the side away from
+// the group. The requester's own rating always stays in range, so an equal
+// replacement is never shut out. Otherwise the range is requester ± skillWindow.
+var SUB_RATING_OUTLIER_GAP  = 0.5;
+var SUB_RATING_TARGET_LIMIT = 1.0;
+
+function _getSubRatingRange(req, reqRating, players, skillWindow) {
+  var range = { target: reqRating, low: reqRating - skillWindow, high: reqRating + skillWindow, adjusted: false };
+  var reqEmail = (req.email || '').toLowerCase();
+  var others = (req.groupPlayers || []).reduce(function(acc, gp) {
+    var email = (gp.email || '').toLowerCase().trim();
+    var player = email && email !== reqEmail && players.find(function(p) { return p.email === email; });
+    if (player && player.rating > 0) acc.push(player.rating); // 0 means unrated
+    return acc;
+  }, []);
+  if (!(reqRating > 0) || others.length < 2) return range;
+
+  var average = others.reduce(function(sum, r) { return sum + r; }, 0) / others.length;
+  var gap = reqRating - average;
+  if (Math.abs(gap) <= SUB_RATING_OUTLIER_GAP + 1e-9) return range;
+
+  var target = Math.min(Math.max(reqRating, average - SUB_RATING_TARGET_LIMIT), average + SUB_RATING_TARGET_LIMIT);
+  var below = gap < 0 ? skillWindow / 2 : skillWindow; // requester below the group: tighten downwards
+  var above = gap < 0 ? skillWindow : skillWindow / 2;
+  return {
+    target:   target,
+    low:      Math.min(target - below, reqRating),
+    high:     Math.max(target + above, reqRating),
+    adjusted: true
+  };
+}
+
+// The tiny allowance keeps a rating exactly on the edge from being lost to rounding.
+function _isInRatingRange(rating, range) {
+  return rating >= range.low - 1e-9 && rating <= range.high + 1e-9;
 }
 
 function isUrgent(req, thresholdHrs) {

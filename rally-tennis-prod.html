@@ -4699,9 +4699,15 @@ async function runMatch(requestId) {
 
   try {
     const result = await apiPost({ action: 'runMatch', requestId });
+    // An adjusted range is lopsided (the requester is well above or below the
+    // group), so show its two ends instead of a single ± figure.
+    const range = result.ratingRange;
+    const skillDesc = range && range.adjusted
+      ? `rating ${range.low.toFixed(2)} to ${range.high.toFixed(2)}, aiming for ${range.target.toFixed(2)}`
+      : `skill ±${result.skillWindow}`;
 
     if (!result.candidates || !result.candidates.length) {
-      const phaseDesc = `skill ±${result.skillWindow}, ${result.requireAllTimes ? 'all 4 times' : result.matchTime + ' only'}`;
+      const phaseDesc = `${skillDesc}, ${result.requireAllTimes ? 'all 4 times' : result.matchTime + ' only'}`;
       container.innerHTML = `
         <div class="match-panel">
           <div class="match-panel-title">Matching engine results</div>
@@ -4721,7 +4727,7 @@ async function runMatch(requestId) {
           <div class="candidate-rank">${i+1}</div>
           <div class="candidate-info">
             <div class="candidate-name">${c.name}</div>
-            <div class="candidate-meta">${c.email} · rating diff: ±${c.ratingDiff.toFixed(1)} · submitted ${formatTS(c.timestamp)}</div>
+            <div class="candidate-meta">${c.email} · ${range && range.adjusted ? 'from target' : 'rating diff'}: ±${c.ratingDiff.toFixed(1)} · submitted ${formatTS(c.timestamp)}</div>
           </div>
         </div>
         ${i === 0
@@ -4730,9 +4736,10 @@ async function runMatch(requestId) {
       </div>
     `).join('');
 
+    const windowLabel = range && range.adjusted ? skillDesc : `skill window ±${result.skillWindow}`;
     const phaseLabel = result.phase === 'last-minute'
-      ? `Last minute — skill window ±${result.skillWindow}`
-      : `Skill window ±${result.skillWindow}`;
+      ? `Last minute — ${windowLabel}`
+      : windowLabel.charAt(0).toUpperCase() + windowLabel.slice(1);
 
     const availLabel = result.requireAllTimes ? 'all 4 times required' : result.matchTime + ' required';
 
