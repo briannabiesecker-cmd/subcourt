@@ -2412,7 +2412,7 @@ async function apiPostWithRetry(payload, retries = 1, delayMs = 1000, timeoutMs 
 const ADMIN_ACTIONS = new Set([
   'getPlayersWithRatings', 'getPlayerProfilesPageData', 'getCoordinatorRatings', 'getCoordinatorRankings',
   'saveCoordinatorRatings', 'saveCoordinatorRankings', 'recalculateAnitaRatings', 'generateSchedule',
-  'runMatch', 'debugMatch', 'debugAdmin', 'getAdminConfigTables', 'getDispatchPageData', 'updatePlayer'
+  'runMatch', 'debugMatch', 'debugAdmin', 'getAdminConfigTables', 'getDispatchPageData', 'adminAssignSub', 'updatePlayer'
 ]);
 function getAdminToken() { return sessionStorage.getItem('adminToken') || ''; }
 function adminSessionEnded(message) {
@@ -4644,10 +4644,13 @@ function renderDispatchFilled(log) {
     </table>`;
 }
 
+let dispatchOpenRequests = []; // what the Needs Attention list is showing
+
 function renderDispatchOpen(requests, log) {
   const open = requests
     .filter(r => r.status !== 'expired' && r.status !== 'filled' && r.status !== 'cancelled')
     .sort((a, b) => (a.matchDate || '').localeCompare(b.matchDate || ''));
+  dispatchOpenRequests = open;
   const NO_CANDIDATE_RESULTS = ['no_candidates', 'Overflow', 'Candidate out of range', 'Candidate already scheduled'];
   const noCandidate = new Set((log || []).filter(e => NO_CANDIDATE_RESULTS.includes(e.result)).map(e => e.requestId));
 
@@ -4677,12 +4680,16 @@ function renderDispatchOpen(requests, log) {
                 ${isUrgent(r) ? '<span class="badge badge-open" style="background:#FCEBEB;color:#A32D2D;">Urgent</span>' : '<span class="badge badge-open">Open</span>'}
               </div>
             </td>
-            <td style="text-align:right;white-space:nowrap;">
-              <button class="btn btn-primary btn-sm" onclick="runMatch('${r.id}')">Find candidates</button>
+            <td style="text-align:right;">
+              <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm" onclick="runMatch('${r.id}')">Find candidates</button>
+                <button class="btn btn-secondary btn-sm" onclick="showAssignCandidate('${r.id}')">Assign Candidate</button>
+              </div>
             </td>
           </tr>
           <tr id="dr-result-row-${r.id}" style="display:none;">
             <td colspan="5" style="padding:0 12px 12px;background:var(--chalk);border-bottom:2px solid var(--line);">
+              <div id="assign-panel-${r.id}"></div>
               <div id="match-result-${r.id}"></div>
             </td>
           </tr>
@@ -4753,6 +4760,74 @@ async function runMatch(requestId) {
       </div>`;
   } catch(e) {
     container.innerHTML = `<div class="alert alert-error">Matching engine error: ${e.message}</div>`;
+  }
+}
+
+// Manual override: pick any player to fill the request, whatever Dispatch would say.
+async function showAssignCandidate(requestId) {
+  const panel = document.getElementById(`assign-panel-${requestId}`);
+  document.getElementById(`dr-result-row-${requestId}`).style.display = '';
+  panel.innerHTML = '<div class="loading" style="padding:12px 0;"><div class="spinner"></div>Loading players…</div>';
+
+  try {
+    const req = dispatchOpenRequests.find(r => r.id === requestId);
+    const players = await apiGet('getPlayersForAdmin');
+    if (!req) throw new Error('Request not found. Refresh the Dispatch page.');
+    // The requester and the rest of their group can't fill the spot.
+    const inMatch = new Set([req.email].concat((req.groupPlayers || []).map(p => p.email))
+      .map(e => (e || '').toLowerCase()));
+
+    panel.innerHTML = `
+      <div class="match-panel" style="max-width:calc(100vw - 72px);box-sizing:border-box;">
+        <div class="match-panel-title">Assign a player to ${req.name}'s request</div>
+        <label for="assign-select-${requestId}" style="display:block;font-size:14px;margin-bottom:6px;">Player name</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select id="assign-select-${requestId}" style="flex:1;min-width:180px;max-width:340px;font-size:15px;padding:9px 10px;border:1.5px solid var(--line);border-radius:var(--radius);background:white;color:var(--ink);appearance:auto;"></select>
+          <button class="btn btn-clay btn-sm" id="assign-ok-${requestId}" onclick="assignCandidate('${requestId}')">Assign</button>
+          <button class="btn btn-secondary btn-sm" onclick="document.getElementById('assign-panel-${requestId}').innerHTML=''">Cancel</button>
+        </div>
+      </div>`;
+
+    const select = document.getElementById(`assign-select-${requestId}`);
+    select.add(new Option('Choose a player…', ''));
+    players
+      .filter(p => p.name && p.email && !inMatch.has(p.email))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .forEach(p => {
+        const option = new Option(p.name + (p.inactive ? ' (Inactive)' : p.subOnly ? ' (Sub Only)' : ''), p.email);
+        option.dataset.name = p.name;
+        option.dataset.inactive = p.inactive ? '1' : '';
+        select.add(option);
+      });
+  } catch(e) {
+    panel.innerHTML = `<div class="alert alert-error">Could not load players: ${e.message}</div>`;
+  }
+}
+
+async function assignCandidate(requestId) {
+  const select = document.getElementById(`assign-select-${requestId}`);
+  const chosen = select.options[select.selectedIndex];
+  if (!chosen || !chosen.value) { alert('Please choose a player.'); return; }
+  const name = chosen.dataset.name;
+  const note = chosen.dataset.inactive ? `\n\n${name} is marked Inactive, so they will not get the email.` : '';
+  if (!confirm(`Assign ${name} as substitute? A confirmation email will be sent to the full group.${note}`)) return;
+
+  const button = document.getElementById(`assign-ok-${requestId}`);
+  button.disabled = true;
+  button.textContent = 'Assigning…';
+  try {
+    const result = await apiPost({ action: 'adminAssignSub', requestId, subEmail: chosen.value }, 60000);
+    if (!result.success) throw new Error(result.error || 'Failed');
+    const warnings = (result.emailSent ? ' Confirmation email sent.' : ' The email could not be sent, so please tell the group.')
+      + (result.scheduleUpdated ? '' : ' The schedule could not be updated automatically, so please check it.');
+    document.getElementById(`dr-${requestId}`).innerHTML = `
+      <td colspan="5"><div class="alert alert-success">✓ ${name} assigned.${warnings}</div></td>`;
+    document.getElementById(`dr-result-row-${requestId}`).style.display = 'none';
+    clearCache();
+  } catch(e) {
+    button.disabled = false;
+    button.textContent = 'Assign';
+    alert('Could not assign player: ' + e.message);
   }
 }
 

@@ -2022,11 +2022,12 @@ function runAutoDispatch() {
 // ──────────────────────────────────────────────────
 // Names ending in "_" cannot be called from a web page with google.script.run.
 
-// Calls that read or change player ratings, or return the email service key.
+// Calls that read or change player ratings, return the email service key, or
+// let an admin assign a sub by hand.
 var ADMIN_ONLY_ACTIONS = [
   'getPlayersWithRatings', 'getPlayerProfilesPageData', 'getCoordinatorRatings', 'getCoordinatorRankings',
   'saveCoordinatorRatings', 'saveCoordinatorRankings', 'recalculateAnitaRatings', 'generateSchedule',
-  'runMatch', 'debugMatch', 'debugAdmin', 'getAdminConfigTables', 'getDispatchPageData'
+  'runMatch', 'debugMatch', 'debugAdmin', 'getAdminConfigTables', 'getDispatchPageData', 'adminAssignSub'
 ];
 var ADMIN_SESSION_MS      = 12 * 60 * 60 * 1000;
 var ADMIN_SESSION_PREFIX  = 'admin_session_';
@@ -2130,6 +2131,7 @@ function doGet(e) {
     else if (action === 'retireRequest')          result = retireRequest(e.parameter);
     else if (action === 'cancelRequest')          result = cancelRequest(e.parameter);
     else if (action === 'manuallyAssignSub')      result = manuallyAssignSub(e.parameter);
+    else if (action === 'adminAssignSub')         result = adminAssignSub(e.parameter);
     else if (action === 'getAdminConfigTables')        result = getAdminConfigTables();
     else if (action === 'saveDispatchConfigTable')      result = saveDispatchConfigTable(e.parameter);
     else if (action === 'saveSettingsConfigTable')      result = saveSettingsConfigTable(e.parameter);
@@ -7112,6 +7114,62 @@ function cancelRequest(params) {
   var reqSheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName(TABS.requests);
   reqSheet.getRange(parseInt(req.rowIndex), 7).setValue('cancelled');
   return { success: true };
+}
+
+// Admin Dispatch "Assign Candidate": fills an open request with whichever player
+// the admin picks. It deliberately skips Dispatch's rating, time and
+// availability checks.
+function adminAssignSub(params) {
+  var requestId = (params.requestId || '').toString().trim();
+  var subEmail  = (params.subEmail  || '').toString().toLowerCase().trim();
+  if (!requestId || !subEmail) return { success: false, error: 'Please choose a player.' };
+
+  var req = getRequests().find(function(r) { return r.id === requestId; });
+  if (!req) return { success: false, error: 'Request not found.' };
+  if (req.status !== 'open') return { success: false, error: 'This request is no longer open. Refresh the Dispatch page.' };
+
+  var sub = getPlayersForAdmin().find(function(p) { return p.email === subEmail && p.name; });
+  if (!sub) return { success: false, error: 'That player is not on the player list.' };
+  if (subEmail === (req.email || '').toLowerCase().trim()) {
+    return { success: false, error: sub.name + ' is the player who needs the sub.' };
+  }
+  var inGroup = (req.groupPlayers || []).some(function(p) { return (p.email || '').toLowerCase().trim() === subEmail; });
+  if (inGroup) return { success: false, error: sub.name + ' is already in this group.' };
+
+  var ss       = SpreadsheetApp.openById(SHEET_ID);
+  var reqSheet = ss.getSheetByName(TABS.requests);
+  reqSheet.getRange(parseInt(req.rowIndex), 7).setValue('filled');
+  reqSheet.getRange(parseInt(req.rowIndex), 8).setValue(sub.email);
+
+  var swap = {
+    matchDate: req.matchDate, groupLetter: req.groupLetter, requestorEmail: req.email,
+    subName: sub.name, subEmail: sub.email
+  };
+  var scheduleUpdated = updateScheduleForSub(ss, swap);
+  if (!scheduleUpdated) {
+    _logScheduleSyncFailure(requestId, req.name, req.matchDate, req.matchTime, sub.name, sub.email,
+      'adminAssignSub: no MatchGroups row matched requestorEmail ' + req.email +
+        (req.groupLetter ? ' in group ' + req.groupLetter : '') + '.');
+  }
+  updateRelatedOpenRequests(ss, swap);
+  markVolunteerMatched(ss, sub.email, req.matchDate);
+  getOrCreateDispatchLog().appendRow([
+    nowEasternISO(), req.id, req.name, req.matchDate, req.matchTime, 'Manual assignment', sub.name, sub.email, ''
+  ]);
+
+  // Last, so an email problem cannot leave the assignment half recorded.
+  var emailSent = true;
+  try {
+    sendConfirmationEmails({
+      requestorName: req.name, requestorEmail: req.email, subName: sub.name, subEmail: sub.email,
+      matchDate: req.matchDate, matchTime: TIMES.indexOf(req.matchTime) !== -1 ? req.matchTime : ''
+    }, req.groupPlayers || []);
+  } catch (e) {
+    emailSent = false;
+    Logger.log('adminAssignSub email failed: ' + e.message);
+  }
+
+  return { success: true, subName: sub.name, scheduleUpdated: scheduleUpdated, emailSent: emailSent };
 }
 
 function manuallyAssignSub(params) {
